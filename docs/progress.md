@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 0, P0-T1 Repo and build (in progress)
+## Current: Phase 0, P0-T1 Repo and build (DONE 2026-12-01); P0-T2 not started
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -49,16 +49,17 @@ Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
 - [x] Feature Loop step 7, quiz: answered by Claude at the learner's request, so all 3
       questions went to `docs/review-queue.md` for the learner to re-answer later
 
+- [x] Step 8: first commit `90d6c9d` by the learner (gitleaks hook ran)
+- [x] **Acceptance:** fresh `git clone` + `./mvnw verify` → BUILD SUCCESS, 6 tests, repackage,
+      Spotless clean, 0 Checkstyle violations (2026-12-01). **P0-T1 done.**
+
 ### Next, in order
 
-1. Step 8: first commit, by the learner (`chore: maven multi-module skeleton with quality gates`);
-   the gitleaks hook must run.
-2. Acceptance check: `./mvnw verify` on a **clean clone** (SPEC P0-T1 "Accept").
-3. Create the GitHub repo (RAJESH2132) and push; that's also needed for P0-T4 CI.
-4. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
-5. Then P0-T2 Local infrastructure (only when the learner says so).
+1. Commit this progress update; create the GitHub repo (RAJESH2132) and push (needed for P0-T4 CI).
+2. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
+3. Then P0-T2 Local infrastructure (only when the learner says so).
 
 ### Resume prompt
 
 "Read docs/progress.md and the current phase in section 8 of SPEC.md. Summarize where we
-are and continue P0-T1."
+are and continue with the next task."
