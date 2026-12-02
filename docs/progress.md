@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 0, P0-T1 Repo and build (DONE 2026-12-01); P0-T2 not started
+## Current: Phase 0, P0-T2 Local infrastructure (in progress, branch `phase0/local-infra`)
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -53,11 +53,23 @@ Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
 - [x] **Acceptance:** fresh `git clone` + `./mvnw verify` → BUILD SUCCESS, 6 tests, repackage,
       Spotless clean, 0 Checkstyle violations (2026-12-01). **P0-T1 done.**
 
+### P0-T2 Local infrastructure (2026-12-02)
+
+- [x] Explain + 2 check questions (Q2 running vs healthy was mixed up → review queue)
+- [x] Card `docs/playbook/docker-compose-local.md`: all 7 sections
+- [x] Test first: `infra/compose/smoke-test.sh` (red: missing compose file)
+- [x] Build (learner): `.env.example`, `docker-compose.yml` with postgres, redis, mailpit, mock-oauth2
+- [x] Smoke test green: all healthy, memory limits, data survives down + up
+- [x] Break-it drills 1-3 (old PG data path, unhealthy Redis, missing env var), evidence in card
+- [x] ADR-001: image versions added
+- [x] Verify: `./mvnw verify` exit 0, smoke test ALL CHECKS PASSED
+- [ ] Quiz, commit, first PR
+
 ### Next, in order
 
-1. Commit this progress update; create the GitHub repo (RAJESH2132) and push (needed for P0-T4 CI).
+1. P0-T2 Local infrastructure, on branch `phase0/local-infra` (SPEC 0.6: `phaseN/short-name`, squash merge) with a PR (only when the learner says so).
+   Pushed to GitHub `RAJESH2132/ticketing` (private) 2026-12-01; from now on every task = branch + PR.
 2. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
-3. Then P0-T2 Local infrastructure (only when the learner says so).
 
 ### Resume prompt
 

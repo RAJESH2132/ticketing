@@ -7,3 +7,6 @@ Questions to re-answer from memory later. Remove an item once you answer it well
 | 2026-11-30 | Maven | Difference between `dependencyManagement` and `dependencies`; why is the parent's `<dependencies>` empty? | Check answer needed a correction (notes Q1, Q11); quiz Q1 answered by Claude |
 | 2026-12-01 | Architecture tests | Why an ArchUnit test instead of package-private? Why test the rule with fixtures? | P0-T1 quiz Q2 answered by Claude, not by the learner |
 | 2026-12-01 | Version drift | Child POM pins `jackson-databind:2.12.0`. What happens, which gate catches it, what breaks in prod? | P0-T1 quiz Q3 answered by Claude; the answer is subtle (notes Q27) |
+| 2026-12-02 | Docker | Container "running" vs "healthy": what is the difference, and who decides "healthy"? | P0-T2 check question 2 was mixed up (notes p0-t2 Q2) |
+| 2026-12-02 | Docker | Why `${VAR:?msg}` and a git-ignored `.env`? What goes wrong without each? | P0-T2 quiz Q2 partial (notes p0-t2 Q6) |
+| 2026-12-02 | Docker | After `down -v` + `up`, Postgres is healthy but empty: why doesn't healthy help, and how do you protect data? | P0-T2 quiz Q3 partial (notes p0-t2 Q6) |
