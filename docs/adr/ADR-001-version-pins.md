@@ -1,7 +1,7 @@
 # ADR-001: Pin all versions in the parent POM
 
 - **Status:** Accepted
-- **Date:** 2026-12-01
+- **Date:** 2026-12-01 (images added 2026-12-02, P0-T2)
 - **Task:** P0-T1 Repo and build
 
 ## Context
@@ -34,6 +34,15 @@ Pinned versions as of 2026-12-01:
 | Gate | jacoco-maven-plugin | 0.8.16 | `jacoco-maven-plugin.version` |
 | Packaging | spring-boot-maven-plugin | from the Spring Boot parent (4.2.0) | not pinned by us |
 | Hook | gitleaks (local install, not in the POM) | 8.30.1 | developer machine; CI pins it in P0-T4 |
+| Local infra | PostgreSQL image | `postgres:18.7-alpine` | `infra/compose/docker-compose.yml` |
+| Local infra | Redis image | `redis:8.12.0-alpine` | `infra/compose/docker-compose.yml` |
+| Local infra | Mailpit image | `axllent/mailpit:v1.34.1` | `infra/compose/docker-compose.yml` |
+| Local infra | mock-oauth2-server image | `ghcr.io/navikt/mock-oauth2-server:7.0.2` | `infra/compose/docker-compose.yml` |
+
+Container images follow the same rule as Maven versions: an exact tag, never `latest`. Postgres
+18 changed its data directory (`/var/lib/postgresql/18/docker`; the volume mounts at
+`/var/lib/postgresql`), so a Postgres major upgrade needs `pg_upgrade` and its own decision,
+not just a new tag.
 
 Not added yet: Spring Cloud, Resilience4j and Testcontainers. Check their compatibility tables
 against Spring Boot 4.2 before adding each one, and add a row here.
