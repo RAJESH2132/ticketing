@@ -1,0 +1,15 @@
+spring:
+  application:
+    name: ticketing
+  profiles:
+    group:
+      local: [mock-oidc, mock-payment, mailpit, redis-ratelimit]
+      docker: [mock-oidc, mock-payment, mailpit, redis-ratelimit, observability]
+      perf: [mock-payment, redis-ratelimit, virtual-threads]
+      prod: [real-oidc, redis-ratelimit, observability]
+
+ticketing:
+  booking:
+    hold-ttl: 10m
+    max-seats-per-booking: 6
+    expiry-scan-interval: 15s
