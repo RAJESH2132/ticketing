@@ -13,3 +13,12 @@ ticketing:
     hold-ttl: 10m
     max-seats-per-booking: 6
     expiry-scan-interval: 15s
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health
+  endpoint:
+    health:
+      show-details: never

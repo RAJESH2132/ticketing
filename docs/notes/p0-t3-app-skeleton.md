@@ -491,3 +491,174 @@ start). Never use it to *hide* failing tests: `verify` with tests is still the "
 
 **Note on the two runs in the drill:** "No migration necessary" after the fix proves the file
 is byte-for-byte back to what was applied: the recomputed checksum matches the stored one again.
+
+## Q13. We added `V1__baseline.sql`, but no code calls Flyway. How does it run?
+
+**Spring Boot auto-configuration does it.** We wrote no Java for Flyway, on purpose.
+
+**The chain, at startup:**
+1. `spring-boot-starter-flyway` puts Flyway on the classpath, plus Spring Boot's
+   `FlywayAutoConfiguration` class.
+2. At startup Spring Boot checks its conditions: *"is Flyway on the classpath, and is there a
+   `DataSource` bean?"* Under `local` and `it`, yes, so it creates a `Flyway` object configured
+   with our DataSource, plus a bean called **`flywayInitializer`**
+   (`FlywayMigrationInitializer`).
+3. When `flywayInitializer` is created, it calls **`flyway.migrate()`**.
+4. `migrate()` looks in the default location **`classpath:db/migration`**, which is
+   `src/main/resources/db/migration` (copied into the jar). Every file named
+   `V<version>__<description>.sql` is a migration. It compares them with
+   `flyway_schema_history`, validates checksums, and runs the new ones in version order.
+
+**Proof from our own logs:** the checksum drill's stack trace shows the exact chain:
+```
+Error creating bean with name 'flywayInitializer'
+  (FlywayAutoConfiguration$FlywayConfiguration)
+at org.springframework.boot.flyway.autoconfigure.FlywayMigrationInitializer.afterPropertiesSet
+at org.flywaydb.core.Flyway.migrate
+```
+
+**Why it runs before our code:** Spring Boot makes anything that uses the database (JPA, later)
+**depend on** the Flyway initializer. The schema is always migrated before the first query.
+
+**How the `test` profile switches it off:** `application-test.yml` excludes
+`FlywayAutoConfiguration` (and the DataSource), so step 2 never happens.
+
+**So the "integration" is three conventions, no code:**
+| Convention | Ours |
+| --- | --- |
+| Flyway starter on the classpath | `spring-boot-starter-flyway` |
+| A `DataSource` exists | `spring.datasource.*` in `application-local.yml`, or `@ServiceConnection` in tests |
+| Files in the default folder with the naming pattern | `db/migration/V1__baseline.sql` |
+
+Settings can change the defaults when needed, e.g. `spring.flyway.locations`,
+`spring.flyway.enabled=false`. We don't need any yet.
+
+**Interview line:** "Spring Boot auto-configures Flyway when it finds Flyway and a DataSource; a
+migration initializer runs `migrate()` at startup, before anything uses the database. The only
+'integration' is putting correctly named SQL files in `db/migration`."
+
+## Q14. Check questions (3c): why test the Actuator exposure, and why hide health details?
+
+**Learner:** "The test catches mistakes later; hiding details stops attackers learning the
+infrastructure." ✔ Both correct.
+- **The test:** someone later adds `include: "*"` for debugging, or edits the wrong profile
+  file, and prod silently exposes `/env` and `/heapdump`. The test turns that regression into a
+  red build before it ships (same idea as the ArchUnit boundary test).
+- **Hidden details:** details reveal components and **versions** (`PostgreSQL 18.7`), which
+  attackers match against known vulnerabilities. Show less, leak less.
+
+## Q15. `application-prod.yml` uses `${DB_URL}` but imports no `.env`. Where does the value come from?
+
+**From the operating system's environment variables, automatically.** Spring Boot treats
+environment variables as one of its property sources (notes Q1: command line > environment
+variables > profile YAML > `application.yml`). A placeholder like `${DB_URL}` is looked up in
+**all** property sources, including the real environment of the process. No import is needed.
+
+| Profile | How `DB_URL`-style values arrive |
+| --- | --- |
+| `local` | no real env vars on your laptop, so we **import `.env`** as a convenience (Q11) |
+| `prod` | the platform sets real env vars before starting the JVM: Kubernetes Secrets, a cloud secret store, a systemd unit, `docker run -e DB_URL=...` |
+| `ProdProfileTest` | `@SpringBootTest(properties = {"DB_URL=...", ...})` pretends to be those env vars ("dummy secrets") |
+
+**Why `${DB_URL}` has no default** (no `${DB_URL:jdbc:...}`): if the platform forgets it,
+startup fails with `Could not resolve placeholder 'DB_URL'`, naming exactly what's missing.
+A default would silently connect to the wrong database, or to none.
+
+**Try it yourself (PowerShell):**
+```powershell
+$env:DB_URL = "jdbc:postgresql://localhost:5432/ticketing"
+$env:DB_USERNAME = "ticketing"; $env:DB_PASSWORD = "<your password>"
+java -jar apps/ticketing-app/target/ticketing-app-0.1.0-SNAPSHOT.jar --spring.profiles.active=prod
+```
+The same jar, with only environment variables changed: that's "configuration, not code".
+
+## Q16. Why did the "missing DB_URL" test fail, and what is `RequiredProdSecrets`?
+
+**What the test found (2026-12-05):** starting `prod` without `DB_URL` did stop the app, but
+with the wrong message:
+```
+Failed to instantiate [com.zaxxer.hikari.HikariDataSource]: 'url' must start with "jdbc"
+```
+- When Spring Boot **binds** settings like `spring.datasource.url`, it does **not** fail on an
+  unresolvable `${DB_URL}`. It keeps the text literally, so the URL became the string
+  `"${DB_URL}"`, and Hikari complained later about the format.
+- The app stopped (good), but the message doesn't say what's missing. In an incident, people
+  would debug the URL format instead of the missing variable. SPEC 4.1 asks prod to "fail fast
+  on missing secrets", and the test asked for the property name. **The test caught a real gap.**
+
+**The fix: `com.ticketing.config.RequiredProdSecrets`** (written by Claude, plumbing):
+```java
+@Component
+@Profile("prod")
+class RequiredProdSecrets implements BeanFactoryPostProcessor, EnvironmentAware {
+  static final List<String> REQUIRED = List.of("DB_URL", "DB_USERNAME", "DB_PASSWORD");
+  ...
+  public void postProcessBeanFactory(ConfigurableListableBeanFactory beanFactory) {
+    // collect every REQUIRED name with no value; if any, throw IllegalStateException listing them
+  }
+}
+```
+| Piece | Why |
+| --- | --- |
+| `@Profile("prod")` | Only exists under `prod`; `local`, `test` and `it` are unaffected |
+| `BeanFactoryPostProcessor` | Spring runs these **after reading the configuration but before creating any bean**, so the check happens before the DataSource or Flyway try anything |
+| `EnvironmentAware` | Spring hands it the `Environment` (all property sources, including OS environment variables) |
+| `StringUtils.hasText` | Missing **and** empty (`DB_URL=`) both count as missing |
+| List all missing names | One restart shows every problem, not one per attempt |
+
+**Result:** `Missing required environment variables for the prod profile: [DB_URL, DB_USERNAME, DB_PASSWORD]`.
+`Tests run: 22, Failures: 0`, `verify` BUILD SUCCESS.
+
+**Interview line:** "Spring Boot leaves unresolved placeholders as literal text during binding,
+so a missing secret surfaces later as a confusing error. In prod I check the required secrets
+before any bean is created and list every missing one by name."
+
+## Q17. Under `prod`, why set variables in the terminal? Won't it read `.env`?
+
+**No, on purpose.** Only `application-local.yml` imports `.env` (Q11). Under `prod` Spring Boot
+never looks at that file, for the reasons in Q11: one clear source of truth, no silently
+skipped secrets, no secret files on servers.
+
+Two details make that visible:
+1. **Different names.** `.env` holds `POSTGRES_USER`, `POSTGRES_PASSWORD`, `POSTGRES_DB` (what
+   the Postgres *container* needs). `prod` asks for `DB_URL`, `DB_USERNAME`, `DB_PASSWORD` (what
+   the *app* needs, wherever the database lives). Even if prod read `.env`, nothing would match.
+2. **Proof:** running `prod` without the terminal variables failed with
+   `Missing required environment variables for the prod profile: [DB_URL, DB_USERNAME, DB_PASSWORD]`,
+   even though `.env` was right there.
+
+**Setting `$env:...` in the terminal simulates the production platform** (Kubernetes Secrets,
+`docker run -e`, a cloud secret store), which puts real environment variables into the process
+before Java starts. The PowerShell line that reads the password from `.env` is only a shortcut
+so you don't type it; the app itself still gets it as an environment variable.
+
+`$env:` values live only in that terminal window. Close it and they're gone (P0-T1 Drill 3).
+
+## Q18. If we deploy to production, how do we set the environment variables?
+
+The jar doesn't care **how** the variables arrive; it only reads its environment at startup.
+Each platform has its own way to put them there. The common options, simplest first:
+
+| Where the app runs | How variables are set | Where the secret value lives |
+| --- | --- | --- |
+| A plain server (VM) with systemd | `EnvironmentFile=/etc/ticketing/app.env` in the service unit | a root-only file on the server (`chmod 600`) |
+| Docker on a server | `docker run -e DB_URL=... ` or `--env-file /etc/ticketing/app.env` | same: a protected file, never in the image |
+| Docker Compose (our `docker` profile, later) | `environment:` in the service, values from `.env` / `${VAR}` | the server's `.env`, git-ignored |
+| Kubernetes (our optional `k8s` profile) | a **Secret** object, referenced with `envFrom: secretRef` in the Deployment | Kubernetes Secrets (or a secret manager that syncs into them) |
+| A cloud platform (PaaS) | the platform's "Environment variables" settings page or CLI | the platform's encrypted settings |
+| Bigger companies | a **secret manager**: HashiCorp Vault, AWS Secrets Manager, GCP/Azure equivalents. The platform or a sidecar fetches secrets at startup | the secret manager, with access logs and rotation |
+
+**The CI/CD part:** the pipeline (e.g. GitHub Actions) stores deploy credentials as **encrypted
+repository secrets** (`${{ secrets.DB_PASSWORD }}`) and passes them to the platform during the
+deploy. They never appear in the code, the image or the logs.
+
+**Rules that stay the same everywhere:**
+1. Never bake secrets into the jar, the Docker image or git (gitleaks guards git).
+2. One source per environment; the app fails fast if one is missing (`RequiredProdSecrets`).
+3. Least privilege: the production database user can only reach the `ticketing` database.
+4. Rotation: changing a password means updating the secret and restarting; no code change.
+
+**In this project:** we use the free options from the SPEC (no paid services): Compose with the
+`docker` profile (Phase 1+), GitHub Actions secrets for CI (P0-T4), and optionally kind or
+minikube with Kubernetes Secrets (Phase 4). Real cloud production is out of scope, but the app
+is ready for it: same jar, different environment.
