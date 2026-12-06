@@ -31,6 +31,7 @@
     <maven-checkstyle-plugin.version>3.6.0</maven-checkstyle-plugin.version>
     <checkstyle.version>14.5.0</checkstyle.version>
     <jacoco-maven-plugin.version>0.8.16</jacoco-maven-plugin.version>
+    <springdoc.version>3.2.1</springdoc.version>
   </properties>
 
   <!-- Version table only: adds nothing to any classpath until a module declares it. -->
@@ -45,6 +46,11 @@
         <groupId>com.tngtech.archunit</groupId>
         <artifactId>archunit-junit5</artifactId>
         <version>${archunit.version}</version>
+      </dependency>
+      <dependency>
+        <groupId>org.springdoc</groupId>
+        <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+        <version>${springdoc.version}</version>
       </dependency>
     </dependencies>
   </dependencyManagement>

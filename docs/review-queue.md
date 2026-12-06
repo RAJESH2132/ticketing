@@ -10,3 +10,5 @@ Questions to re-answer from memory later. Remove an item once you answer it well
 | 2026-12-02 | Docker | Container "running" vs "healthy": what is the difference, and who decides "healthy"? | P0-T2 check question 2 was mixed up (notes p0-t2 Q2) |
 | 2026-12-02 | Docker | Why `${VAR:?msg}` and a git-ignored `.env`? What goes wrong without each? | P0-T2 quiz Q2 partial (notes p0-t2 Q6) |
 | 2026-12-02 | Docker | After `down -v` + `up`, Postgres is healthy but empty: why doesn't healthy help, and how do you protect data? | P0-T2 quiz Q3 partial (notes p0-t2 Q6) |
+| 2026-12-06 | Swagger | Why is Swagger UI useful on local but dangerous on prod? (both halves) | P0-T3 3e check question 1 partial (notes p0-t3 Q23) |
+| 2026-12-06 | Time | Why inject a `Clock` instead of calling `Instant.now()`? Answer in your own words | P0-T3 3e check question 2 copied from the explanation (notes p0-t3 Q23) |

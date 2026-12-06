@@ -8,12 +8,17 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Clock;
+import java.time.Duration;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.slf4j.LoggerFactory;
 import org.slf4j.MDC;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
@@ -73,10 +78,19 @@ class ProdProfileTest {
         "/actuator/beans",
         "/actuator/mappings",
         "/actuator/heapdump",
-        "/actuator/flyway"
+        "/actuator/flyway",
+        "/swagger-ui.html",
+        "/v3/api-docs"
       })
   void should_return404_when_sensitiveActuatorEndpointIsCalledInProd(String path) throws Exception {
     assertThat(get(path).statusCode()).isEqualTo(404);
+  }
+
+  @Test
+  void should_useRealUtcClock_when_profileIsProd(@Autowired Clock clock) {
+    assertThat(clock.getZone()).isEqualTo(ZoneOffset.UTC);
+    assertThat(Duration.between(Instant.now(clock), Instant.now()).abs())
+        .isLessThan(Duration.ofSeconds(5));
   }
 
   @Test

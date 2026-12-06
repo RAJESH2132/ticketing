@@ -933,3 +933,88 @@ laptop.
 **Interview line:** "Code logs through SLF4J; Spring Boot configures Logback. Every line carries
 a request ID from the MDC; production writes ECS JSON so log tools can filter by field, while
 local logs stay readable text with the ID added to the pattern."
+
+## Q23. Check questions (3e): Swagger on local vs prod; why inject a `Clock`?
+
+1. **Learner:** "Swagger exposes the API map to attackers." ◐ That's the prod half. Missing: why
+   it's **useful on local**: you can read and **try every endpoint in the browser** without
+   curl, and the React/mobile developers use it as live, always-current documentation.
+2. **Learner:** a hold test with `Instant.now()` would need a 10-minute sleep or be flaky near
+   the boundary; a `Clock` lets a test set "now" to 10:00:00, then 10:10:01, and check exactly.
+   ✔ Correct, but nearly word for word from the explanation. In an interview, own words:
+   *"I inject a Clock, so tests freeze time and step it forward exactly, instead of sleeping."*
+
+## Q24. `ClockConfig`, `FixedClockTestConfig` and the springdoc settings, explained
+
+Status 2026-12-06: `ClockConfig` written by the learner; `./mvnw verify` →
+`Tests run: 33, Failures: 0`, 0 Checkstyle violations, BUILD SUCCESS.
+
+### `ClockConfig` (main code) [MUST]
+
+```java
+@Configuration(proxyBeanMethods = false)
+class ClockConfig {
+  @Bean
+  @Profile("!test")
+  Clock clock() {
+    return Clock.systemUTC();
+  }
+}
+```
+| Piece | Meaning |
+| --- | --- |
+| `@Configuration` | "This class defines beans." Found by component scanning (it's under `com.ticketing`) |
+| `proxyBeanMethods = false` | Spring normally wraps `@Configuration` classes in a proxy so that one `@Bean` method calling another returns the same instance. We never do that, so we skip the proxy: slightly faster startup, less magic |
+| `class` (no `public`) | Package-private: nothing outside `com.ticketing.config` needs the class itself; Spring can still use it. Same as `RequestIdFilter` |
+| `@Bean` | The object this method returns becomes a bean. Any class that asks for a `Clock` (constructor parameter or `@Autowired`) gets this one |
+| `@Profile("!test")` | Created in every profile **except** `test` (`!` = not). Under `test`, `FixedClockTestConfig` supplies the clock instead. Without it there would be **two** `Clock` beans and Spring would fail with "expected single matching bean but found 2" |
+| `Clock.systemUTC()` | A **static** method of `java.time.Clock` (called through the class name): the real system clock with zone **UTC**, independent of the server's time zone |
+
+### Why a `Clock` at all [MUST]
+- Code asks the clock for the time: `Instant.now(clock)`, `LocalDate.now(clock)`, never
+  `Instant.now()`. The clock is a **dependency**, like a repository, so it can be swapped.
+- **Production:** the real UTC clock. **Tests:** a fixed clock, so time-based rules are checked
+  exactly. Phase 1 example: create a hold at 10:00:00 (`Clock.fixed(...)`), then check it's
+  still valid at 10:09:59 and expired at 10:10:01 (`Clock.offset(clock, Duration.ofMinutes(10))`),
+  with no sleeping and no flakiness.
+- **UTC everywhere** (SPEC 2.3 rule 6): times are stored as `timestamptz` in UTC; time zones
+  only matter for *display* (a show's venue time zone).
+
+### `FixedClockTestConfig` (test code only) [UNDERSTAND]
+```java
+@Configuration(proxyBeanMethods = false)
+@Profile("test")
+public class FixedClockTestConfig {
+  public static final Instant NOW = Instant.parse("2030-01-01T10:00:00Z");
+
+  @Bean
+  Clock clock() {
+    return Clock.fixed(NOW, ZoneOffset.UTC);
+  }
+}
+```
+- Lives in `src/test/java`, so it's **never in the production jar**, but `@SpringBootTest` scans
+  test classes too, so the `test` profile picks it up.
+- `Clock.fixed(NOW, UTC)`: a clock that **always** returns the same instant. A year in the future
+  (2030) makes "this came from the fake clock" obvious in any output.
+- `NOW` is public so tests can compare against it (`TicketingApplicationTest`).
+- The pair `@Profile("!test")` / `@Profile("test")` guarantees exactly one `Clock` in every profile.
+
+**Tests:** `TicketingApplicationTest` (`test`): zone is UTC and `Instant.now(clock)` equals
+`2030-01-01T10:00:00Z`. `ProdProfileTest` (`prod`): zone is UTC and the clock is within 5 seconds
+of real time.
+
+### springdoc (OpenAPI + Swagger UI) [UNDERSTAND]
+- Root `pom.xml`: `springdoc.version` 3.2.1 + a `dependencyManagement` entry (not in the Spring
+  Boot BOM, so pinned by us, ADR-001). springdoc 3.2.1 is built against Spring Boot 4.2.0.
+- App `pom.xml`: `springdoc-openapi-starter-webmvc-ui`, no version.
+- `application.yml` (all profiles): `springdoc.api-docs.enabled: false` and
+  `springdoc.swagger-ui.enabled: false`; **secure by default**.
+- `application-local.yml`: both `true`, so `http://localhost:8080/swagger-ui.html` and
+  `/v3/api-docs` work on your laptop.
+- `ProdProfileTest`: `/swagger-ui.html` and `/v3/api-docs` → 404 under `prod`.
+
+**Interview line:** "The app never calls `Instant.now()` directly; it injects a `java.time.Clock`.
+Production gets `Clock.systemUTC()`, tests get a fixed clock, so time rules like hold expiry are
+tested exactly. API docs are generated by springdoc and only exposed in `local`; a prod test proves
+they return 404."
