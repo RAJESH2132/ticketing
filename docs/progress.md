@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 0, P0-T3 Application skeleton (in progress, branch `phase0/app-skeleton`); 3a-3c done
+## Current: Phase 0, P0-T3 Application skeleton (in progress, branch `phase0/app-skeleton`); 3a-3d done
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -76,7 +76,8 @@ Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
 - [x] 3a Drills: remove `@Validated`; unit-less `hold-ttl: 10` → 10 ms. Fix kept: `@DurationMin(minutes = 1)` + test. 13 tests green
 - [x] 3b Postgres + Flyway V1; `test` without DB; `local` via .env; checksum drill (commit 2178903)
 - [x] 3c Actuator health, prod exposure test (404s), RequiredProdSecrets fail-fast; 22 tests green
-- [ ] 3d JSON logs + requestId MDC; 3e OpenAPI + Clock bean
+- [x] 3d RequestIdFilter (learner) + JSON logs in prod; flaky-test fix (Q21); 29 tests green
+- [ ] 3e OpenAPI + Clock bean
 
 ### Next, in order
 

@@ -17,3 +17,6 @@ management:
   endpoint:
     health:
       show-details: always 
+logging:
+  pattern:
+    level: "%5p [%X{requestId:-}]"

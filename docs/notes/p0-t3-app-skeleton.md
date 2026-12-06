@@ -662,3 +662,274 @@ deploy. They never appear in the code, the image or the logs.
 `docker` profile (Phase 1+), GitHub Actions secrets for CI (P0-T4), and optionally kind or
 minikube with Kubernetes Secrets (Phase 4). Real cloud production is out of scope, but the app
 is ready for it: same jar, different environment.
+
+## Q19. Check questions (3d): why clear the MDC in `finally`, and why return the request ID?
+
+**Learner:** "Threads are reused, so an uncleared ID leaks into another user's log lines" and
+"so the user and support team can raise the issue with it." ✔ Both correct.
+- `finally` runs even when the request **throws**. A plain "clear at the end" line would be
+  skipped on errors, exactly when clean logs matter most.
+- Returning the ID also lets **other services** pass it along: in Phase 4 the gateway forwards
+  it to every microservice, so one ID follows a request across the whole system.
+
+## Q20. `RequestIdFilter`, line by line: annotations, the class we extend, the method we override
+
+Status 2026-12-05: written by the learner, `./mvnw verify` → `Tests run: 27, Failures: 0`,
+0 Checkstyle violations, BUILD SUCCESS.
+
+### First: what is a servlet filter? [MUST]
+
+Every HTTP request to a Spring MVC app passes through a **chain of filters** before it reaches
+your controller, and back through them on the way out:
+
+```
+HTTP request
+   │
+   ▼
+[RequestIdFilter]  ← ours, first (HIGHEST_PRECEDENCE)
+   │ chain.doFilter(...)
+   ▼
+[other filters: security (later), encoding, ...]
+   │
+   ▼
+DispatcherServlet → your @RestController method
+   │
+   ▼ (response travels back up through the same filters)
+HTTP response
+```
+A filter can act **before** (`chain.doFilter` not yet called), **after** (code after it), or
+**around** (both, with `try/finally`) the rest of the app. Ours works *around*: set the ID, let
+the app run, always clean up. Filters are part of the **Servlet standard** (Jakarta EE), which
+Tomcat implements; Spring adds conveniences on top.
+
+### The annotations
+
+**`@Component`** [MUST]
+- Marks the class as a **Spring bean**: component scanning (from `@SpringBootApplication` in
+  `com.ticketing`) finds it and creates one instance.
+- Spring Boot sees that the bean **is a `Filter`** and registers it with the web server
+  (Tomcat) automatically. No `web.xml`, no registration code.
+
+**`@Order(Ordered.HIGHEST_PRECEDENCE)`** [UNDERSTAND]
+- Filters run in order of their `@Order` value: **lower runs earlier**.
+  `HIGHEST_PRECEDENCE` is `Integer.MIN_VALUE`, the earliest possible.
+- **Why first:** every other filter (security, later) should already have the request ID in its
+  logs. If our filter ran after security, a rejected login would be logged **without** an ID.
+
+### The class we extend: `OncePerRequestFilter` [MUST]
+
+```java
+class RequestIdFilter extends OncePerRequestFilter
+```
+- It's Spring's base class for filters, from `org.springframework.web.filter`.
+- **"Once per request":** one HTTP request can pass through the filter chain **more than once**
+  inside the server: an internal *forward*, an *error dispatch* (when an exception produces the
+  `/error` page) or an *async* dispatch. A plain `Filter` would run again each time and could,
+  for example, generate a **second** request ID halfway through. `OncePerRequestFilter` remembers
+  (with a request attribute) that it already ran and skips the repeat.
+- **Template method pattern:** `OncePerRequestFilter` implements the standard
+  `doFilter(ServletRequest, ServletResponse, FilterChain)` itself: it does the "already ran?"
+  check and casts the plain servlet types to their HTTP versions. Then it calls **our**
+  `doFilterInternal`. We fill in only the interesting step.
+- That's why the test calls `filter.doFilter(...)` but we wrote `doFilterInternal(...)`: the test
+  goes through the real entry point, including Spring's once-per-request logic.
+
+### The method we override: `doFilterInternal` [MUST]
+
+```java
+@Override
+protected void doFilterInternal(
+    HttpServletRequest request, HttpServletResponse response, FilterChain chain)
+    throws ServletException, IOException {
+```
+| Part | Meaning |
+| --- | --- |
+| `@Override` | "This replaces a method of the parent class." The compiler checks it really exists, so a typo in the name is a compile error instead of a method that's silently never called |
+| `protected` | Same visibility as in the parent: the parent's `doFilter` calls it; outsiders don't |
+| `void` | A filter returns nothing; it writes to the `response` object instead |
+| `HttpServletRequest request` | The incoming request: headers, URL, method, body. We read `X-Request-Id` from it |
+| `HttpServletResponse response` | The outgoing response: we add our header to it |
+| `FilterChain chain` | "The rest of the app": the next filters plus your controller. **Calling `chain.doFilter(request, response)` hands the request on.** Not calling it would stop the request here (that's how a security filter rejects a request) |
+| `throws ServletException, IOException` | The checked exceptions the servlet API allows; `chain.doFilter` can throw both, and we simply let them pass upward |
+
+### The body, step by step
+
+```java
+String requestId = requestIdFrom(request);     // 1. valid incoming ID, or a new UUID
+MDC.put(MDC_KEY, requestId);                   // 2. sticky note: "requestId" → "7f3a..."
+response.setHeader(HEADER, requestId);         // 3. return it: "X-Request-Id: 7f3a..."
+try {
+  chain.doFilter(request, response);           // 4. the whole rest of the app runs inside here
+} finally {
+  MDC.remove(MDC_KEY);                         // 5. always clean up, even on exceptions
+}
+```
+- **Step 3 comes before step 4** on purpose: once the app starts writing the response body,
+  headers may already be sent ("committed"), and a header added afterwards is silently lost.
+- **`MDC` (from SLF4J)** is a per-**thread** map. Tomcat handles one request on one thread, so
+  anything logged on that thread during step 4 can see the ID. The log format decides whether to
+  print it (JSON structured logging includes all MDC entries automatically).
+- **Names vs values:** `MDC.put(name, value)` and `setHeader(name, value)` take a *name* (our
+  constants) and a *value* (the ID). Remove by **name**.
+
+### The fields
+
+```java
+static final String HEADER = "X-Request-Id";
+static final String MDC_KEY = "requestId";
+private static final Pattern SAFE_ID = Pattern.compile("^[A-Za-z0-9-]{1,64}$");
+```
+- `static final` = one shared constant for the class. Package-private (no `private`), so the test
+  in the same package can use `RequestIdFilter.HEADER` instead of repeating the string.
+- `X-Request-Id`: a widely used header name (no official standard); proxies and gateways know it.
+- **`SAFE_ID`**: a regular expression compiled **once** (compiling a pattern is relatively costly,
+  so never inside the method). `^...$` = the whole value must match; `[A-Za-z0-9-]` = letters,
+  digits and `-` only; `{1,64}` = 1 to 64 characters. A UUID (36 chars) fits; newlines, spaces,
+  `=` and huge values don't.
+
+### The helper: `requestIdFrom`
+
+```java
+private static String requestIdFrom(HttpServletRequest request) {
+  String incoming = request.getHeader(HEADER);              // null if the header is missing
+  if (incoming != null && SAFE_ID.matcher(incoming).matches()) {
+    return incoming;
+  }
+  return UUID.randomUUID().toString();
+}
+```
+- `private static`: used only here, and needs no object state.
+- `incoming != null &&` comes first: `&&` stops at the first `false`, so `matcher(null)` (which
+  would throw `NullPointerException`) never runs.
+- `UUID.randomUUID()`: a random 128-bit ID like `3f2b8c1e-...`; collisions are practically
+  impossible, and it reveals nothing (unlike a counter, which leaks how many requests you get).
+- **Why validate at all: log injection.** The header comes from outside. A value with a newline,
+  like `"abc\nFAKE LOG LINE level=ERROR"`, could plant fake lines in text logs, to hide an attack
+  or frame someone. Rule: **never trust input from outside, even if it "only goes into logs".**
+
+### How the tests exercise it
+`RequestIdFilterTest` uses Spring's **mock** request/response objects and a lambda as the
+`FilterChain`: the lambda stands in for "the rest of the app" and records `MDC.get("requestId")`
+**while it runs**. So the tests can see the ID from inside step 4, and check after the call that
+the MDC was cleaned, including when the "app" throws.
+
+**Interview line:** "A `OncePerRequestFilter` at highest precedence takes a validated
+`X-Request-Id` or generates a UUID, puts it in the SLF4J MDC so every log line carries it, returns
+it in the response, and clears it in `finally` because servlet threads are pooled."
+
+## Q21. JSON logs: the config was right, so why did the JSON test still see plain text?
+
+**The config (learner, `application-prod.yml`):**
+```yaml
+logging:
+  structured:
+    format:
+      console: ecs
+```
+Spring Boot's built-in structured logging. `ecs` = Elastic Common Schema field names
+(`@timestamp`, `log.level`, `message`, `service.name`...); `logstash` and `gelf` are the other
+built-in formats. MDC entries (our `requestId`) become JSON fields automatically.
+
+**What went wrong (2026-12-06):** the test expected a JSON line but captured
+`2026-12-06T10:47:40 INFO ... structured logging check` (text), while later in the same run
+`TicketingApplicationTest` printed **JSON**, even under the `test` profile.
+
+**Why:** logging (Logback) is **one global setup for the whole JVM**, and every Spring Boot app
+that starts **reconfigures it**. All test classes share one JVM, and several start apps with
+other profiles (including the failing prod start in the missing-`DB_URL` test). So the test saw
+whatever setup the *last* started app left behind. The test was **order-dependent**: pass or
+fail depended on which tests ran before it. That's a flaky test, the worst kind.
+
+**The fix (Claude, test design):** the test now starts **its own** `prod` app with
+`SpringApplicationBuilder` (pointing at the Testcontainers Postgres), logs **inside** it, and
+closes it with try-with-resources. Logging is configured right there, so the test controls the
+state it checks. Ran `verify` twice: `Tests run: 29, Failures: 0`, BUILD SUCCESS both times.
+
+**Lessons:**
+- A test must **create the state it checks**, never rely on what other tests left behind.
+- Watch for **global/static state** in tests: logging, `System` properties, static fields,
+  the MDC itself (that's why `RequestIdFilter` clears it), time zones, singletons.
+- A test that fails "sometimes" is usually order-dependent or time-dependent. Run it alone and
+  in the full suite; if results differ, look for shared state.
+
+**Interview line:** "I had a flaky test because logging is JVM-global and each Spring context
+reconfigures it; I fixed it by making the test start the context it asserts on, so it no longer
+depends on test order."
+
+## Q22. Logging in Spring Boot: the whole picture, and the local pattern line
+
+### The layers [MUST]
+
+```
+your code:   log.info("Seats held for booking {}", bookingId);
+                │  SLF4J: the logging API (an interface). Code only ever talks to this.
+                ▼
+             Logback: the implementation that Spring Boot ships by default
+                │  formats each event with a pattern (text) or a structured format (JSON)
+                ▼
+             console (stdout) → in production, a log collector ships it to ELK / Loki
+```
+- **SLF4J** = "Simple Logging Facade for Java". Like JDBC for databases: one standard API,
+  swappable implementation. Libraries (Hibernate, Tomcat, Flyway) log through it too.
+- **Logback** = the engine. `spring-boot-starter` brings it, and Spring Boot configures it from
+  `application.yml` (`logging.*`), so we write no `logback.xml`.
+- **MDC** belongs to SLF4J; Logback reads it when formatting each line.
+
+### Getting a logger in a class
+```java
+private static final Logger log = LoggerFactory.getLogger(BookingService.class);
+log.info("Seats held for booking {}", bookingId);   // {} placeholder, not string concatenation
+```
+- `{}` placeholders: the message is only built if the level is enabled (cheap when off), and
+  arguments stay separate (structured formats can keep them as fields).
+- Never `log.info("..." + secret)`: no passwords, tokens or card numbers in logs.
+
+### Log levels [MUST]
+| Level | Use for | Example |
+| --- | --- | --- |
+| `ERROR` | something failed and needs a human | payment provider unreachable after retries |
+| `WARN` | unexpected but handled | retrying a request; deprecated config |
+| `INFO` | important business/lifecycle events | app started; booking confirmed |
+| `DEBUG` | details for developers | SQL parameters; decision branches |
+| `TRACE` | very fine detail | rarely used |
+
+Default level is `INFO`. Per package: `logging.level.com.ticketing: DEBUG`,
+`logging.level.org.hibernate.SQL: DEBUG` (SPEC 4.1: SQL logging on in `local`, off in `perf`).
+
+### Text vs JSON, per profile (what we have now)
+| Profile | Format | Request ID shown? | Configured in |
+| --- | --- | --- | --- |
+| `local` | text (Spring Boot default pattern) | **only after adding the pattern line below** | `application-local.yml` |
+| `test`, `it` | text | not needed | defaults |
+| `prod` (and later `docker`) | JSON, ECS | yes, automatically: every MDC entry becomes a field | `application-prod.yml`: `logging.structured.format.console: ecs` |
+
+### The local pattern line, explained
+```yaml
+logging:
+  pattern:
+    level: "%5p [%X{requestId:-}]"
+```
+- Spring Boot's default console pattern has a slot for the **level** part; `logging.pattern.level`
+  replaces just that slot, so date, thread, logger and message stay as they are.
+- `%5p` = the level (`p` for priority), padded to 5 characters so columns line up (`INFO `,
+  `ERROR`). That's what the slot normally contains.
+- `%X{requestId}` = "print the MDC value named `requestId`".
+- `:-` = default value after it, here empty: lines logged outside a request (startup, scheduled
+  jobs) print `[]` instead of the word `null`.
+- Result, locally:
+  `2026-12-06T11:02:13 INFO [7f3a9c1e-...] 1234 --- [ticketing] [nio-8080-exec-1] c.t.b.BookingService : Seats held`
+
+**Why only in `local`:** JSON already includes every MDC entry. In text, nothing appears unless
+the pattern asks for it, so without this line you'd generate IDs but never see them on your
+laptop.
+
+### Rules worth remembering
+1. Code logs through **SLF4J**, never `System.out.println` (no level, no MDC, no JSON).
+2. One request ID on every line, put in by a filter, cleared in `finally` (Q20).
+3. Text for humans (local), JSON for tools (prod).
+4. Never log secrets or personal data; log IDs instead.
+5. Logging is JVM-global state; tests must set up what they check (Q21).
+
+**Interview line:** "Code logs through SLF4J; Spring Boot configures Logback. Every line carries
+a request ID from the MDC; production writes ECS JSON so log tools can filter by field, while
+local logs stay readable text with the ID added to the pattern."

@@ -9,13 +9,19 @@ import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
+import org.slf4j.LoggerFactory;
+import org.slf4j.MDC;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.WebApplicationType;
 import org.springframework.boot.builder.SpringApplicationBuilder;
 import org.springframework.boot.test.context.SpringBootTest;
+import org.springframework.boot.test.system.CapturedOutput;
+import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.test.context.ActiveProfiles;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
@@ -34,6 +40,7 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     })
 @ActiveProfiles("prod")
 @Testcontainers
+@ExtendWith(OutputCaptureExtension.class)
 class ProdProfileTest {
 
   @Container @ServiceConnection
@@ -70,6 +77,43 @@ class ProdProfileTest {
       })
   void should_return404_when_sensitiveActuatorEndpointIsCalledInProd(String path) throws Exception {
     assertThat(get(path).statusCode()).isEqualTo(404);
+  }
+
+  @Test
+  void should_returnRequestIdHeader_when_anyRequestIsMade() throws Exception {
+    assertThat(get("/actuator/health").headers().firstValue("X-Request-Id")).isPresent();
+  }
+
+  @Test
+  void should_writeJsonLogLinesWithRequestId_when_profileIsProd(CapturedOutput output) {
+    // Logging is configured JVM-wide by whichever app started last, so this test starts its own
+    // prod app (logging set up right here), logs inside it, and closes it: no dependence on
+    // test order.
+    try (ConfigurableApplicationContext prodApp =
+        new SpringApplicationBuilder(TicketingApplication.class)
+            .profiles("prod")
+            .web(WebApplicationType.NONE)
+            .properties(
+                "DB_URL=" + postgres.getJdbcUrl(),
+                "DB_USERNAME=" + postgres.getUsername(),
+                "DB_PASSWORD=" + postgres.getPassword())
+            .run()) {
+      MDC.put("requestId", "json-check-42");
+      try {
+        LoggerFactory.getLogger(ProdProfileTest.class).info("structured logging check");
+      } finally {
+        MDC.remove("requestId");
+      }
+    }
+
+    String line =
+        output
+            .getOut()
+            .lines()
+            .filter(l -> l.contains("structured logging check"))
+            .findFirst()
+            .orElseThrow();
+    assertThat(line).startsWith("{").endsWith("}").contains("\"requestId\":\"json-check-42\"");
   }
 
   @Test
