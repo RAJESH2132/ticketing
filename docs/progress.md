@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 0, P0-T3 DONE 2026-12-06 (PR #2, squash-merged as e70ee84); P0-T4 CI next
+## Current: Phase 0 COMPLETE 2026-12-06 (gate passed); P0-T5 PR pending; Phase 1 next
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -81,10 +81,61 @@ Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
 - [x] Cards for P0-T3 complete: spring-profiles-config, flyway-migrations, actuator-health, request-id-logging, openapi-and-clock
 - [x] Quiz answered by Claude at the learner's request (all 3 → review queue); PR #2 squash-merged as e70ee84
 
+### P0-T4 CI (2026-12-06)
+
+- [x] Explain + 2 check questions (both correct)
+- [x] `.github/workflows/ci.yml` (learner): checkout v7, setup-java v6 (JDK 21, Maven cache), `./mvnw -B verify`, gitleaks 8.30.1 checksum-verified
+- [x] Green on PR #3 and on `main` after merge (2fd0d41)
+- [x] Drill: failing test → build step red, gitleaks skipped; revert → green
+- [x] Repo made public; ruleset `main` (PR required, `build` check required + up to date, no force push, no deletion); squash-only merges
+- [x] Quiz answered by the learner (all 3 partial → review queue); CI card complete
+
+### P0-T5 Docs scaffold (2026-12-06)
+
+- [x] Explain + 2 check questions (Q1 correct; Q2 partial → review queue)
+- [x] ADR-002 modular monolith first; ADR-003 database is the source of truth for seats
+- [x] README skeleton (CI badge, quick start, honest feature table, no invented results)
+- [x] `docs/playbook/_template.md` and `docs/playbook/README.md` index
+
+## Phase 0 gate (SPEC 12), checked 2026-12-06
+
+| Line | Evidence |
+| --- | --- |
+| Clean clone builds with `./mvnw verify` | P0-T1 clean-clone check; CI builds a fresh clone on every push |
+| Compose `core` healthy | `infra/compose/smoke-test.sh` → `ALL CHECKS PASSED` (4 healthy, limits set, data survived down + up) |
+| CI green | green on `main` after PR #3 (`2fd0d41`); `build` is a required check |
+| `prod`-profile startup test passes | local `./mvnw verify` → `Tests run: 33, Failures: 0`, BUILD SUCCESS |
+| ADR-001 to 003 written | `docs/adr/ADR-001..003` |
+
+## Phase 0 walkthrough
+
+The foundation is a Maven multi-module build (parent on the Spring Boot 4.2 BOM, `libs/shared`,
+`apps/ticketing-app`) with every version pinned (ADR-001), a checksum-verified Maven wrapper and
+quality gates on every build: enforcer (Maven, JDK 21, dependency convergence), Spotless,
+Checkstyle, JaCoCo and ArchUnit module rules that are themselves tested with fixtures. A gitleaks
+hook blocks secrets locally and in CI. Docker Compose runs Postgres, Redis, Mailpit and
+mock-oauth2-server with health checks, memory limits and named volumes, proven by a smoke test.
+The app uses profiles (`local`, `test`, `it`, `prod`) with typed, validated settings; Flyway
+migrates the schema (tested on real Postgres via Testcontainers); Actuator exposes only health,
+and a prod test proves sensitive endpoints and Swagger return 404 while missing secrets stop
+startup by name; every request carries an `X-Request-Id` in the MDC and production logs are JSON;
+time comes from an injected UTC `Clock`. GitHub Actions runs the full `verify` plus gitleaks on
+every PR and merge, and a ruleset makes a green, up-to-date build required for `main`.
+
+Lessons that came from drills and red tests: a unit-less `hold-ttl: 10` is 10 ms
+(`@DurationMin`); Spring Boot keeps an unresolved `${DB_URL}` as literal text
+(`RequiredProdSecrets`); Postgres 18 needs the volume at `/var/lib/postgresql`; editing an applied
+migration stops startup and fresh-database tests can't catch it; logging is JVM-global, so a
+test must own the context it asserts on; CI reports but only blocks once a rule requires it.
+
+Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers given by Claude).
+
+
 ### Next, in order
 
-1. P0-T4 CI (GitHub Actions), on branch `phase0/ci` with a PR (only when the learner says so).
-2. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
+1. Commit P0-T5, PR #4 (required `build` check), squash merge.
+2. Phase 1: Monolith Core (P1-T1 onwards), only when the learner says so.
+3. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
 
 ### Resume prompt
 

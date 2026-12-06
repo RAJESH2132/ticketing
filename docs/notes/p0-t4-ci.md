@@ -162,3 +162,45 @@ minutes/month free. Our run takes a few minutes, so that's plenty.
 runner: pinned JDK 21 with a Maven cache, `./mvnw verify` with all tests including
 Testcontainers and the quality gates, then a checksum-verified gitleaks scan of the full
 history. Minimal token permissions and a timeout; branch protection requires it green."
+
+## Q4. Drill: why could the PR be merged while CI was red or still running?
+
+**Observed (2026-12-06):** after the deliberately failing test, the build step went red, and
+the **Merge** button still worked, also while the next run was in progress.
+
+- A workflow only **reports** a status (a "check") on the commit. GitHub doesn't connect that
+  check to merging unless a rule says so.
+- **Branch protection** (or a ruleset) on `main` with "Require status checks to pass" + the
+  `build` check makes GitHub **block** the merge until that check is green.
+- **Free plan limit:** branch protection and rulesets are only enforced on **public** repos (or
+  with a paid plan). The repo is private, so for now the rule "never merge red" relies on
+  discipline. Decision pending: make it public, or keep private and record the rule as an ADR.
+- Also seen: when the build step failed, the **gitleaks step was skipped**. A job stops at the
+  first failing step (unless a step uses `if: always()`).
+
+## Q5. P0-T4 quiz: learner's answers, grades and model answers (2026-12-06)
+
+**Q1. Workflow, job, step, runner.** ◐ Partial.
+- Workflow: "a process that follows steps to finish a build". Roughly ✔. Precisely: **the YAML
+  file** in `.github/workflows/`, with the **triggers** (`on:`) and one or more jobs.
+- Job: "an action done based on a trigger" ✘. The trigger belongs to the **workflow**. A job is
+  **a group of steps that run in order on one runner**; separate jobs can run in parallel on
+  different machines.
+- Step ✔: one command (`run:`) or one action (`uses:`); the first failing step stops the job.
+- Runner ✔: what runs the commands; specifically a **fresh, throwaway VM**, deleted after the job.
+
+**Q2. Why pin `actions/checkout@v7` and verify gitleaks with SHA-256?** ◐ Partial.
+- Checksum ✔: proves the download is exactly the published file (not tampered or corrupted).
+- Pinning: "package changes" is the right direction; the precise answer: without a pin, **a new
+  release enters the build silently, unreviewed**. If it's broken or **compromised**, CI runs it
+  with access to the code. Real case: in 2025 the `tj-actions/changed-files` action was
+  hijacked, and repos using floating tags ran the malicious version. Pinning also keeps builds
+  **reproducible** (ADR-001). Strictest form: pin actions to a full commit SHA.
+
+**Q3. PR green, merged, `main` red the next morning, nobody pushed.** ◐ Partial.
+- Learner: "package changes" ✔ (e.g. `ubuntu-latest` gets a new image; a floating tag moves).
+- Also: **merge skew**: two PRs each green alone, red together (PR A renames a method, PR B was
+  tested before A merged and still calls the old name). Prevented by "require branches to be up
+  to date before merging". This is the classic interview answer.
+- **Flaky tests**: time- or order-dependent (our JSON logging test before the fix).
+- **External outages**: Maven Central, Docker Hub or GitHub down.
