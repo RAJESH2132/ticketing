@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 0, P0-T3 Application skeleton (in progress, branch `phase0/app-skeleton`); all code done (3a-3e), quiz + PR next
+## Current: Phase 0, P0-T3 DONE 2026-12-06 (PR #2, squash-merged as e70ee84); P0-T4 CI next
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -79,11 +79,11 @@ Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
 - [x] 3d RequestIdFilter (learner) + JSON logs in prod; flaky-test fix (Q21); 29 tests green
 - [x] 3e springdoc (local only, prod 404) + ClockConfig (learner) + FixedClockTestConfig; 33 tests green (commit afd8eea)
 - [x] Cards for P0-T3 complete: spring-profiles-config, flyway-migrations, actuator-health, request-id-logging, openapi-and-clock
-- [ ] Quiz (learner answers), PR #2, squash merge
+- [x] Quiz answered by Claude at the learner's request (all 3 → review queue); PR #2 squash-merged as e70ee84
 
 ### Next, in order
 
-1. P0-T3 Application skeleton, on branch `phase0/app-skeleton` with a PR (only when the learner says so).
+1. P0-T4 CI (GitHub Actions), on branch `phase0/ci` with a PR (only when the learner says so).
 2. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
 
 ### Resume prompt
