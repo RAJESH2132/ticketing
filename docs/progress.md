@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 0, P0-T3 Application skeleton (in progress, branch `phase0/app-skeleton`); 3a-3d done
+## Current: Phase 0, P0-T3 Application skeleton (in progress, branch `phase0/app-skeleton`); all code done (3a-3e), quiz + PR next
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -77,7 +77,9 @@ Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
 - [x] 3b Postgres + Flyway V1; `test` without DB; `local` via .env; checksum drill (commit 2178903)
 - [x] 3c Actuator health, prod exposure test (404s), RequiredProdSecrets fail-fast; 22 tests green
 - [x] 3d RequestIdFilter (learner) + JSON logs in prod; flaky-test fix (Q21); 29 tests green
-- [ ] 3e OpenAPI + Clock bean
+- [x] 3e springdoc (local only, prod 404) + ClockConfig (learner) + FixedClockTestConfig; 33 tests green (commit afd8eea)
+- [x] Cards for P0-T3 complete: spring-profiles-config, flyway-migrations, actuator-health, request-id-logging, openapi-and-clock
+- [ ] Quiz (learner answers), PR #2, squash merge
 
 ### Next, in order
 

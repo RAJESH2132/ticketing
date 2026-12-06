@@ -13,6 +13,45 @@
 - Hibernate never changes the schema (`ddl-auto: validate`); it only checks that the
   entities match the tables.
 
+## 2. Minimal How
+
+```
+pom.xml (app):  spring-boot-starter-jdbc, spring-boot-starter-flyway, flyway-database-postgresql,
+                org.postgresql:postgresql (runtime)
+src/main/resources/db/migration/V1__baseline.sql   V<version>__<description>.sql, two underscores
+application-local.yml   spring.datasource.url / username / password (values from .env)
+application-test.yml    DataSourceAutoConfiguration + FlywayAutoConfiguration excluded
+tests: Testcontainers postgres:18.7-alpine + @ServiceConnection
+```
+- No Java code: Spring Boot's `FlywayAutoConfiguration` sees Flyway + a `DataSource` and its
+  `flywayInitializer` calls `flyway.migrate()` at startup, before anything uses the database.
+- `migrate()` reads `classpath:db/migration`, compares with `flyway_schema_history`, validates
+  checksums, and runs only new files in version order.
+- First start: `Migrating schema "public" to version "1 - baseline"`. Every later start:
+  `Schema "public" is up to date. No migration necessary.`
+
+## 3. How It Breaks
+
+- **Editing an applied migration** (even a comment): checksum mismatch, the app refuses to
+  start (drill 1). Tests on a fresh Testcontainers database **don't** catch it.
+- **Wrong file name or folder** (`V1_baseline.sql` with one underscore, or outside
+  `db/migration`): Flyway silently finds nothing ("No migrations found").
+- **Missing `flyway-database-postgresql`:** "Unsupported Database: PostgreSQL".
+- **Two developers pick the same version number** on different branches: the second merge
+  fails or applies out of order.
+- **Hand-made changes on a database** (hotfix in prod): the schema drifts from the files; the
+  next migration may fail only in that environment.
+- **`ddl-auto: update`** next to Flyway: Hibernate changes the schema behind Flyway's back.
+
+## 4. How To Handle
+
+- Never edit an applied migration; fix forward with a new `V<n>`. Enforced in code review.
+- An integration test applies all migrations to a real Postgres (same version as production)
+  on every build.
+- Schema changes only through migrations; Hibernate set to `ddl-auto: validate` (Phase 1).
+- `repair` only after a human has checked the database really matches the files.
+- Breaking changes (rename, drop) use expand-and-contract across two releases (Phase 5).
+
 ## 5. How To Check
 
 ### 5a. Evidence (2026-12-05)
@@ -65,3 +104,26 @@
      run, where V1 is applied fresh and its checksum always matches. The mismatch only appears on
      databases that already ran the old file: your laptop, staging, production. Protection is
      the rule "never edit an applied migration", enforced in code review.
+
+## 6. Trade-offs
+
+- **Flyway vs Hibernate `ddl-auto`:** explicit, reviewed SQL and identical results everywhere,
+  at the cost of writing SQL by hand. `ddl-auto` is only acceptable for throwaway prototypes.
+- **Flyway vs Liquibase:** Flyway is plain SQL and simpler; Liquibase supports XML/YAML
+  changelogs, rollbacks and multiple databases, with more ceremony.
+- **Migrate at app startup vs a separate step:** simplest for one instance; with many instances
+  they compete for a lock and a slow migration delays startup. Larger systems run migrations as
+  a deploy step before the new version starts.
+- **Testcontainers vs H2 for tests:** real Postgres behaviour (types, indexes, locking) at the
+  cost of needing Docker and a few seconds per run.
+
+## 7. Interview Line
+
+**30 seconds:** "Schema changes are versioned SQL files applied by Flyway at startup, in order,
+exactly once, with checksums. They're reviewed like code and identical on every environment, and
+an integration test runs all migrations against a real Postgres in Testcontainers."
+
+**3 minutes:** add (1) how auto-configuration wires Flyway with no code; (2) the checksum drill:
+editing even a comment stops startup, and fresh-database tests can't catch it, so the rule lives
+in code review; (3) why not `ddl-auto: update`; (4) the `test` profile excludes the database so
+fast tests need no Docker; (5) expand-and-contract for zero-downtime renames.

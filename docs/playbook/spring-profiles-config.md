@@ -14,6 +14,63 @@
   in production.
 - Profiles may relax CORS, logging, token lifetimes and Swagger, but never authentication.
 
+## 2. Minimal How
+
+```
+src/main/resources/
+  application.yml          defaults for every profile: groups, ticketing.booking.*, safe Actuator/springdoc
+  application-local.yml    laptop: .env import, datasource, Actuator + Swagger open, request-ID log pattern
+  application-test.yml     no database: DataSource + Flyway auto-configuration excluded
+  application-prod.yml     secrets from env vars (no defaults), JSON logs
+src/main/java/com/ticketing/
+  TicketingApplication     @SpringBootApplication + @ConfigurationPropertiesScan
+  booking/internal/BookingProperties   @ConfigurationProperties("ticketing.booking") @Validated record
+```
+
+```java
+@ConfigurationProperties("ticketing.booking")
+@Validated
+public record BookingProperties(
+    @NotNull @DurationMin(minutes = 1) Duration holdTtl,
+    @Min(1) @Max(10) int maxSeatsPerBooking,
+    @NotNull Duration expiryScanInterval) {}
+```
+```yaml
+spring:
+  profiles:
+    group:
+      local: [mock-oidc, mock-payment, mailpit, redis-ratelimit]
+      prod:  [real-oidc, redis-ratelimit, observability]
+```
+- Run with a profile: `--spring.profiles.active=local` (or env var `SPRING_PROFILES_ACTIVE`).
+- Priority: command line > environment variables > `application-<profile>.yml` > `application.yml`.
+- Relaxed binding: `hold-ttl`, `holdTtl` and `TICKETING_BOOKING_HOLDTTL` are the same setting.
+
+## 3. How It Breaks
+
+- **Validation silently off:** `@Validated` missing, or no validation starter on the classpath.
+  The annotations stay in the code and check nothing (drill 1).
+- **Unit-less duration:** `hold-ttl: 10` binds as 10 **milliseconds**; the app starts happily
+  (drill 2).
+- **Unresolved placeholder kept as text:** binding leaves `${DB_URL}` literally when the variable
+  is missing, and the error appears later and unclearly (`'url' must start with "jdbc"`).
+- **Record never registered:** no `@ConfigurationPropertiesScan`, so injecting it fails with
+  "no bean of type".
+- **YAML mistakes:** wrong indentation, tabs, or `${...}` unquoted inside `{ }` / `[ ]` (parse error).
+- **Two beans of one type across profiles** (e.g. two `Clock`s) when profiles overlap.
+- **Settings nobody reads:** copying a whole config tree before the features exist; typos there
+  are never validated.
+
+## 4. How To Handle
+
+- One `@ConfigurationProperties` record per settings block, `@Validated`, with real types
+  (`Duration`, `int`) and limits (`@DurationMin`, `@Min`, `@Max`).
+- A test per rule that proves **bad input is rejected** (`ApplicationContextRunner`), plus one
+  full-app test comparing the **real** YAML values.
+- Secure and safe defaults in `application.yml`; each profile file only overrides what differs.
+- Required production secrets checked before any bean (`RequiredProdSecrets`).
+- Add a settings block together with the feature and record that read it.
+
 ## 5. How To Check
 
 ### 5b. Break-it drills (run by the learner)
@@ -51,3 +108,29 @@
    → red first (`Tests run: 13, Failures: 1 ... to have failed`), then
    `@DurationMin(minutes = 1)` on `holdTtl` → `Tests run: 13, Failures: 0`, `verify` BUILD SUCCESS.
    Now a unit-less value fails startup in every environment, not only in tests.
+
+## 6. Trade-offs
+
+- **Records + `@ConfigurationProperties` vs `@Value`:** typed, validated, one place per block,
+  testable in isolation; costs a small class per block. `@Value` is fine only for a one-off.
+- **Profile files vs environment variables:** files are reviewed in git and show intent;
+  env vars are needed for secrets and per-server values. We use both: files for shape, env for
+  values that differ per deployment.
+- **Profile groups:** one switch per environment, consistent feature sets; but the expansion is
+  implicit, so it's tested (`ProfileGroupsTest`).
+- **Fail at startup:** a bad value blocks the deploy (good), but a too-strict rule can block a
+  legitimate change; limits must reflect real business rules.
+
+## 7. Interview Line
+
+**30 seconds:** "Same jar everywhere; behaviour changes only through profiles and environment
+variables. Settings are typed records bound with `@ConfigurationProperties` and validated at
+startup, so a missing or invalid value fails the deploy instead of a request in production.
+Profile groups switch feature sets per environment, and tests prove both valid binding and
+rejection of bad values."
+
+**3 minutes:** add (1) the property-source priority and relaxed binding; (2) the
+`hold-ttl: 10` drill: 10 ms, app started, only the value-comparing test caught it, fixed with
+`@DurationMin`; (3) removing `@Validated` turns rules off silently, so failure-path tests are
+essential; (4) unresolved placeholders stay literal during binding, hence `RequiredProdSecrets`;
+(5) testing with `ApplicationContextRunner` vs `@SpringBootTest`.
