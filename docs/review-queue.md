@@ -15,3 +15,7 @@ Questions to re-answer from memory later. Remove an item once you answer it well
 | 2026-12-06 | Config | `@ConfigurationProperties` + `@Validated` vs `@Value`; what did `hold-ttl: 10` do? | P0-T3 quiz Q1 answered by Claude (notes p0-t3 Q25) |
 | 2026-12-06 | Testing | Why both a no-database `test` profile and Testcontainers integration tests? | P0-T3 quiz Q2 answered by Claude (notes p0-t3 Q25) |
 | 2026-12-06 | Flyway | Edited applied migration, CI green, prod won't start: why, why CI missed it, what to do | P0-T3 quiz Q3 answered by Claude (notes p0-t3 Q25) |
+| 2026-12-06 | CI | Workflow vs job vs step vs runner (where does the trigger belong?) | P0-T4 quiz Q1 partial (notes p0-t4 Q5) |
+| 2026-12-06 | CI | Why pin action versions and verify tool checksums? Name the supply-chain risk | P0-T4 quiz Q2 partial (notes p0-t4 Q5) |
+| 2026-12-06 | CI | Main goes red with no new push: name 3 causes (incl. merge skew) | P0-T4 quiz Q3 partial (notes p0-t4 Q5) |
+| 2026-12-06 | Architecture | Why does seat inventory live in booking, not catalog? (the transaction reason) | P0-T5 check question 2 partial (notes p0-t5 Q2) |
