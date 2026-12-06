@@ -538,3 +538,20 @@ broad; a stricter version checks that the violated constraint is `uq_users_email
 citext only applies when both sides are citext; the unique constraint caught it. I made the check
 case-insensitive and translated the constraint violation to 409, because check-then-act can race
 anyway. The database constraint is the real guarantee; the check is just the friendly path."
+
+## Q13. Drill: bcrypt cost factor, measured
+
+Results on this laptop (one hash after a warm-up): cost 10 = 55 ms, 11 = 108 ms, **12 = 232 ms**,
+13 = 430 ms, 14 = 870 ms. Each +1 doubles the work (2^cost rounds).
+
+- **Why slow helps:** an attacker with a stolen database must hash every guess. At cost 12, one
+  CPU core manages about 4 guesses per second per password; GPUs do far more, but every +1 halves
+  their speed too. Fast hashes like SHA-256 allow billions of guesses per second.
+- **Why not maximum:** every login pays the cost on *our* server. At 870 ms (cost 14), a few dozen
+  login requests per second saturate the CPU: an easy denial-of-service. Rate limiting (Phase 2)
+  helps, but the cost must still fit the hardware.
+- **Choice:** cost 12, in the usual 100-300 ms target. Measure again on the production server;
+  bcrypt hashes store their cost (`$2a$12$...`), so raising it later works: old hashes still
+  verify, and they can be re-hashed at the next successful login.
+- **Benchmarking gotcha:** the first call is slower (the JVM is still compiling the code); always
+  warm up before measuring.

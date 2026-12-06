@@ -24,3 +24,21 @@
 - Found on the way: the duplicate check was case-sensitive (citext vs a text parameter); the
   unique constraint caught it. Fixed with `existsByEmailIgnoreCase` + constraint violation → 409.
 - `./mvnw verify`: `Tests run: 39, Failures: 0`, BUILD SUCCESS.
+
+### 5b. Break-it drills
+
+1. **Measure bcrypt cost** (2026-12-06, `BcryptCostDrillTest`, Ryzen 7 5825U laptop, one hash
+   after a warm-up call):
+   ```
+   cost  8 ->    21 ms
+   cost  9 ->    34 ms
+   cost 10 ->    55 ms    (Spring's default)
+   cost 11 ->   108 ms
+   cost 12 ->   232 ms
+   cost 13 ->   430 ms
+   cost 14 ->   870 ms
+   ```
+   Each +1 roughly doubles the time (2^cost rounds), for the server and for an attacker alike.
+   Target 100-300 ms per hash on the production server → **cost 12** (232 ms here). Cost 10 is
+   4x cheaper to attack; cost 14 makes every login wait almost a second and lets a handful of
+   login requests pin the CPU (a denial-of-service risk). Re-measure on the real server hardware.
