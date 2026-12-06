@@ -30,7 +30,7 @@ class BookingPropertiesTest {
           assertThat(context).hasNotFailed();
           BookingProperties booking = context.getBean(BookingProperties.class);
           assertThat(booking.holdTtl()).isEqualTo(Duration.ofMinutes(10));
-          assertThat(booking.maxSeatsPerBooking()).isEqualTo(7);
+          assertThat(booking.maxSeatsPerBooking()).isEqualTo(6);
           assertThat(booking.expiryScanInterval()).isEqualTo(Duration.ofSeconds(15));
         });
   }
