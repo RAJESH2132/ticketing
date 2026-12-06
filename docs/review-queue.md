@@ -19,3 +19,5 @@ Questions to re-answer from memory later. Remove an item once you answer it well
 | 2026-12-06 | CI | Why pin action versions and verify tool checksums? Name the supply-chain risk | P0-T4 quiz Q2 partial (notes p0-t4 Q5) |
 | 2026-12-06 | CI | Main goes red with no new push: name 3 causes (incl. merge skew) | P0-T4 quiz Q3 partial (notes p0-t4 Q5) |
 | 2026-12-06 | Architecture | Why does seat inventory live in booking, not catalog? (the transaction reason) | P0-T5 check question 2 partial (notes p0-t5 Q2) |
+| 2026-12-06 | Auth | Why must access tokens be short-lived? (what can't you do with a JWT?) | P1-T1 check question 1 partial (notes p1-t1 Q1) |
+| 2026-12-06 | Auth | Passwords: slow salted hash; refresh tokens: fast SHA-256. Why the difference? | P1-T1 check question 2 partial (notes p1-t1 Q2) |

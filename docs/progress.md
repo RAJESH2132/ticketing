@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 0 COMPLETE 2026-12-06 (gate passed); P0-T5 PR pending; Phase 1 next
+## Current: Phase 1, P1-T1 Local authentication (started 2026-12-06, branch `phase1/local-auth`)
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -133,8 +133,8 @@ Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers give
 
 ### Next, in order
 
-1. Commit P0-T5, PR #4 (required `build` check), squash merge.
-2. Phase 1: Monolith Core (P1-T1 onwards), only when the learner says so.
+1. (done) P0-T5 PR #4 squash-merged as 1f0d05e; merge was blocked while `build` ran (ruleset works).
+2. Phase 1: start P1-T1 Local authentication on branch `phase1/local-auth`, only when the learner says so.
 3. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
 
 ### Resume prompt

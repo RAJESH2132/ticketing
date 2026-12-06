@@ -60,6 +60,8 @@ GitHub ruleset "main": PR required, status check "build" required + up to date, 
   block until branch protection requires the check. Free GitHub plans can't enforce branch
   protection on private repos.
 - PR #3 squash-merged as `2fd0d41`; the `push` to `main` run is green.
+- PR #4 (2026-12-06, learner): merging was **blocked** while the required `build` check ran,
+  and allowed only once it was green. The ruleset works.
 - Repo made public (2026-12-06) so branch protection is enforceable on the free plan.
   Ruleset `main` (learner): restrict deletions, block force pushes, require a pull request
   (0 approvals, solo), require status check `build` + branches up to date before merging; no

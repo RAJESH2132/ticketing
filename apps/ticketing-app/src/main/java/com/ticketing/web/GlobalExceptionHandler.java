@@ -1,0 +1,43 @@
+package com.ticketing.web;
+
+import java.util.List;
+import java.util.Map;
+import org.slf4j.MDC;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+/** The one place where exceptions become HTTP error responses (SPEC 7.1). */
+@RestControllerAdvice
+class GlobalExceptionHandler {
+
+  @ExceptionHandler(ApiException.class)
+  ProblemDetail handleApiException(ApiException exception) {
+    return problem(exception.status(), exception.code(), exception.getMessage());
+  }
+
+  @ExceptionHandler(MethodArgumentNotValidException.class)
+  ProblemDetail handleValidation(MethodArgumentNotValidException exception) {
+    ProblemDetail problem =
+        problem(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "The request has invalid fields.");
+    List<Map<String, String>> errors =
+        exception.getBindingResult().getFieldErrors().stream()
+            .map(error ->
+                Map.of(
+                    "field", error.getField(),
+                    "message", String.valueOf(error.getDefaultMessage())))
+            .toList();
+    problem.setProperty("errors", errors);
+    return problem;
+  }
+
+  /** Builds the RFC 7807 body plus our two extra fields. */
+  private static ProblemDetail problem(HttpStatus status, String code, String detail) {
+    ProblemDetail problem = ProblemDetail.forStatusAndDetail(status, detail);
+    problem.setProperty("code", code);
+    problem.setProperty("traceId", MDC.get("requestId"));
+    return problem;
+  }
+}
