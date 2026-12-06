@@ -1,0 +1,5 @@
+-- V1: baseline. The starting point of the schema history.
+-- Tables arrive with their features (Phase 1). Conventions for every migration (SPEC 0.6, 2.3):
+--   tables snake_case plural; primary keys UUID generated in the application;
+--   times timestamptz in UTC; money as integer minor units + currency code;
+--   never edit an applied migration, add a new V<n> instead.

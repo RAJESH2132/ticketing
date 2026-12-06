@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 0, P0-T2 Local infrastructure (in progress, branch `phase0/local-infra`)
+## Current: Phase 0, P0-T3 Application skeleton (in progress, branch `phase0/app-skeleton`); all code done (3a-3e), quiz + PR next
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -63,12 +63,27 @@ Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
 - [x] Break-it drills 1-3 (old PG data path, unhealthy Redis, missing env var), evidence in card
 - [x] ADR-001: image versions added
 - [x] Verify: `./mvnw verify` exit 0, smoke test ALL CHECKS PASSED
-- [ ] Quiz, commit, first PR
+- [x] Quiz answered by the learner (Q1 good; Q2, Q3 partial → review queue)
+- [x] Commit 5b65d8a on `phase0/local-infra`, PR #1, squash-merged into main as 235529d
+      (learner keeps the branch; after a squash merge `git branch -d` would refuse anyway)
+
+### P0-T3 Application skeleton (started 2026-12-03, branch `phase0/app-skeleton`)
+
+- [x] 3a Explain + 2 check questions (both correct)
+- [x] 3a Card `docs/playbook/spring-profiles-config.md`: section 1, drills in section 5
+- [x] 3a Tests first: `BookingPropertiesTest`, `ProfileGroupsTest`, `TicketingApplicationTest`
+- [x] 3a Build (learner): `BookingProperties` record, validation starter, `application.yml` (groups + booking), `@ConfigurationPropertiesScan`
+- [x] 3a Drills: remove `@Validated`; unit-less `hold-ttl: 10` → 10 ms. Fix kept: `@DurationMin(minutes = 1)` + test. 13 tests green
+- [x] 3b Postgres + Flyway V1; `test` without DB; `local` via .env; checksum drill (commit 2178903)
+- [x] 3c Actuator health, prod exposure test (404s), RequiredProdSecrets fail-fast; 22 tests green
+- [x] 3d RequestIdFilter (learner) + JSON logs in prod; flaky-test fix (Q21); 29 tests green
+- [x] 3e springdoc (local only, prod 404) + ClockConfig (learner) + FixedClockTestConfig; 33 tests green (commit afd8eea)
+- [x] Cards for P0-T3 complete: spring-profiles-config, flyway-migrations, actuator-health, request-id-logging, openapi-and-clock
+- [ ] Quiz (learner answers), PR #2, squash merge
 
 ### Next, in order
 
-1. P0-T2 Local infrastructure, on branch `phase0/local-infra` (SPEC 0.6: `phaseN/short-name`, squash merge) with a PR (only when the learner says so).
-   Pushed to GitHub `RAJESH2132/ticketing` (private) 2026-12-01; from now on every task = branch + PR.
+1. P0-T3 Application skeleton, on branch `phase0/app-skeleton` with a PR (only when the learner says so).
 2. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
 
 ### Resume prompt

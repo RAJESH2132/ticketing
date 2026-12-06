@@ -1,0 +1,6 @@
+# test profile: unit and slice tests, no external connections (SPEC 4.1)
+spring:
+  autoconfigure:
+    exclude:
+      - org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration
+      - org.springframework.boot.flyway.autoconfigure.FlywayAutoConfiguration
