@@ -21,3 +21,4 @@ Questions to re-answer from memory later. Remove an item once you answer it well
 | 2026-12-06 | Architecture | Why does seat inventory live in booking, not catalog? (the transaction reason) | P0-T5 check question 2 partial (notes p0-t5 Q2) |
 | 2026-12-06 | Auth | Why must access tokens be short-lived? (what can't you do with a JWT?) | P1-T1 check question 1 partial (notes p1-t1 Q1) |
 | 2026-12-06 | Auth | Passwords: slow salted hash; refresh tokens: fast SHA-256. Why the difference? | P1-T1 check question 2 partial (notes p1-t1 Q2) |
+| 2026-12-07 | Auth | Why must "wrong password" and "unknown email" give the same response AND the same timing? | P1-T1 1b check question 2 partial (notes p1-t1 Q14) |

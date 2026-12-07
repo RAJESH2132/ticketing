@@ -17,6 +17,10 @@ ticketing:
     hold-ttl: 10m
     max-seats-per-booking: 6
     expiry-scan-interval: 15s
+  security:
+    issuer: http://localhost:8080
+    audience: ticketing-api
+    access-token-ttl: 15m
 
 management:
   endpoints:

@@ -37,6 +37,23 @@ public abstract class PostgresIntegrationTest {
     return http.send(request(path).GET().build(), HttpResponse.BodyHandlers.ofString());
   }
 
+  protected HttpResponse<String> getWithBearer(String path, String accessToken)
+      throws IOException, InterruptedException {
+    HttpRequest request =
+        request(path).header("Authorization", "Bearer " + accessToken).GET().build();
+    return http.send(request, HttpResponse.BodyHandlers.ofString());
+  }
+
+  /** Reads one string field from a flat JSON body, e.g. jsonField(body, "accessToken"). */
+  protected static String jsonField(String json, String field) {
+    java.util.regex.Matcher matcher =
+        java.util.regex.Pattern.compile("\"" + field + "\"\\s*:\\s*\"([^\"]*)\"").matcher(json);
+    if (!matcher.find()) {
+      throw new AssertionError("No string field '" + field + "' in: " + json);
+    }
+    return matcher.group(1);
+  }
+
   protected HttpResponse<String> postJson(String path, String json)
       throws IOException, InterruptedException {
     HttpRequest request =

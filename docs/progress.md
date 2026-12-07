@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 1, P1-T1 Local authentication (started 2026-12-06, branch `phase1/local-auth`)
+## Current: Phase 1, P1-T1 Local authentication: 1a, 1b done; 1c refresh rotation next
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -130,6 +130,19 @@ test must own the context it asserts on; CI reports but only blocks once a rule 
 
 Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers given by Claude).
 
+
+### P1-T1 Local authentication (started 2026-12-06, branch `phase1/local-auth`, not pushed yet)
+
+- [x] Explain + 2 check questions (both partial → review queue)
+- [x] 1a register: V2 users (citext), `User` entity, `UserRepository`, `RegistrationService`,
+      `RegisterController` + record DTOs, `ApiException` + `GlobalExceptionHandler` (all learner-written)
+- [x] Found: case-sensitive duplicate check (citext vs text param); constraint caught it → 409 fix
+- [x] Drill: bcrypt cost measured (cost 12 = 232 ms) → `BCRYPT_STRENGTH = 12`; commits 4847661, 875d30a
+- [x] 1b (2026-12-07): SecurityConfig (stateless, deny by default), JwtKeyConfig (RSA key,
+      JwtEncoder/JwtDecoder with iss + aud validators), SecurityProperties, TokenService,
+      LoginService (dummy-hash timing), login, `/users/me`, prod keys from env, JWKS endpoint.
+      `./mvnw verify` → 48 tests, 0 failures, BUILD SUCCESS. Notes Q15, Q16.
+- [ ] 1c refresh rotation; 1d logout, CSRF, attack tests; quiz; PR
 
 ### Next, in order
 
