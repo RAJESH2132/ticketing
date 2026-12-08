@@ -834,3 +834,437 @@ GET /api/v1/users/me   Authorization: Bearer eyJ...
 | Prod JSON-log test used a non-web app | `No qualifying bean of type HttpSecurity` | Spring Security's web config needs a servlet app |
 | `generator.initialize(2048)` | Checkstyle MagicNumber | Name your numbers: `RSA_KEY_BITS` |
 | A comment in `TestRsaKeys` quoted the PEM private-key header | gitleaks blocked the commit (`private-key` rule) | The scanner matches the header text itself. Reword the comment; never weaken the scanner with an allowlist for convenience |
+
+## Q17. Check questions (1c): why hash refresh tokens; why revoke the whole family?
+
+1. **Learner:** "Hash, so a database leak doesn't expose usable tokens." ✔ A refresh token is a
+   password-equivalent for 7 days. With only `SHA-256(token)` stored, a leaked table (backup,
+   SQL injection, curious admin) gives hashes that can't be sent to `/auth/refresh`.
+   Why fast SHA-256 is enough here (but not for passwords): the token is 256 random bits, so
+   there is nothing to guess; slow hashing only helps against guessable human passwords.
+2. **Learner:** "Revoke the family because someone has a copy." ◐ Right trigger, missing the key
+   reason. When an old token comes back, the server **cannot tell who is who**: the thief may
+   have refreshed first and now holds the **newest** token, and the real user is the one
+   presenting the old one. Rejecting only that request would leave the thief logged in with a
+   valid descendant. Revoking the whole family kills every token from that login, so **both**
+   must log in again, and only the real user knows the password.
+
+## Q18. Indexes and constraints: the two lines in V3, and are primary keys indexed automatically?
+
+**Learner:** "Give notes on the CREATE INDEX line and the CONSTRAINT line. Is every primary key
+indexed, or do we need to index it explicitly for fast lookups?"
+
+### What an index is
+A table is stored in no particular order. To find `WHERE token_hash = 'ab12…'` without help,
+Postgres reads **every row** (a *sequential scan*): fine for 100 rows, slow for 10 million.
+
+An **index** is a separate, sorted structure (a **B-tree** by default) that maps a column's
+value to where the row lives, like the index at the back of a book: jump straight to the page
+instead of reading the whole book. Lookup cost grows with log(n) instead of n: about 25 steps for
+10 million rows instead of 10 million.
+
+### A constraint vs an index
+| | Constraint | Index |
+| --- | --- | --- |
+| What it is | a **rule** about the data | a **speed** structure |
+| Example | `UNIQUE (token_hash)`: no two rows may share a hash | `CREATE INDEX ... (family_id)`: find a family fast |
+| On a violation | the INSERT/UPDATE fails | nothing to violate (a plain index has no rule) |
+
+They overlap: Postgres **enforces a UNIQUE constraint by building a unique index**. To check
+"does this hash already exist?" on every insert, it needs a fast lookup anyway.
+
+### The two lines in V3
+```sql
+CONSTRAINT uq_refresh_tokens_token_hash UNIQUE (token_hash)
+```
+- **Rule:** one row per token hash. Two rows with the same hash would make "which token is
+  this?" ambiguous.
+- **Speed for free:** the unique index behind it makes the per-refresh lookup
+  `WHERE token_hash = ?` instant. That's why we don't add a separate index on `token_hash`.
+- Written inside `CREATE TABLE`, so it's part of the table definition. Name: `uq_` +
+  table + column, so the error message tells you exactly what was violated
+  (that's how we caught `uq_users_email` in 1a).
+
+```sql
+CREATE INDEX ix_refresh_tokens_family_id ON refresh_tokens (family_id);
+```
+- **No rule**: many rows share a family (that's the point), so it can't be unique.
+- **Speed only:** reuse detection runs
+  `UPDATE refresh_tokens SET revoked_at = ... WHERE family_id = ?`. Without the index, every
+  revocation scans the whole table.
+- A separate statement, because a plain index isn't a constraint. Name: `ix_` + table + column.
+
+### Are primary keys indexed automatically? Yes. Foreign keys? No.
+| Declared as | Index created automatically in Postgres? |
+| --- | --- |
+| `PRIMARY KEY` | **Yes**: a unique index (e.g. `refresh_tokens_pkey`). Never add your own. |
+| `UNIQUE (...)` | **Yes**: a unique index with the constraint's name |
+| `REFERENCES other(id)` (foreign key) | **No.** A classic trap: MySQL/InnoDB does create one, Postgres does not |
+| a plain column you filter on | No: add `CREATE INDEX` when a query needs it |
+
+So `refresh_tokens.user_id` (a foreign key) has **no index**. It matters for two things:
+1. queries by user, e.g. a future "log out on all devices" (`WHERE user_id = ?`);
+2. deleting a user: Postgres must check that no `refresh_tokens` row still points to that user,
+   and without an index that check scans the whole table.
+The SPEC asks only for indexes on `token_hash` and `family_id`, and no query uses `user_id` yet,
+so we don't add one now. Add it the day a query or a delete needs it, and prove it with `EXPLAIN`.
+
+### Why not index every column?
+Every index has to be updated on **every INSERT, UPDATE and DELETE**, and it takes disk and
+memory. Index the columns your queries actually filter, join or sort on; nothing else.
+
+### How to check an index is used
+```sql
+EXPLAIN SELECT * FROM refresh_tokens WHERE token_hash = 'abc';
+-- "Index Scan using uq_refresh_tokens_token_hash"  → uses the index
+-- "Seq Scan on refresh_tokens"                     → reads every row
+```
+(On a nearly empty table Postgres may choose a Seq Scan anyway, because reading 3 rows is
+cheaper than using the index. Test with realistic data; the P1-T12 seed script makes 1 million rows.)
+
+### Interview lines
+- "Primary keys and unique constraints get an index automatically; foreign keys don't in Postgres.
+  I index foreign keys that are used in joins, lookups or cascading deletes."
+- "A constraint protects correctness, an index buys speed; a unique constraint gives both."
+- "Every index slows down writes, so I add them for real query patterns and verify with EXPLAIN."
+
+## Q19. `RefreshTokenRepository` explained, and when is `revokeFamily` called?
+
+**Learner:** "I did not get the repository code. When is the revoke-family query called?"
+
+### The whole file, line by line
+```java
+public interface RefreshTokenRepository extends JpaRepository<RefreshToken, UUID> {
+```
+- An **interface with no implementation**: Spring Data writes the class for us at startup (as
+  for `UserRepository`, Q7).
+- `JpaRepository<RefreshToken, UUID>` = "a repository for the `RefreshToken` entity, whose id is
+  a `UUID`". We get `save`, `findById`, `findAll`, `delete`, ... for free.
+
+```java
+  @Lock(LockModeType.PESSIMISTIC_WRITE)
+  Optional<RefreshToken> findByTokenHash(String tokenHash);
+```
+- **The method name is the query** (a *derived query*): `findBy` + `TokenHash` →
+  `SELECT * FROM refresh_tokens WHERE token_hash = ?`. Spring reads the name and writes the SQL.
+- `Optional<...>`: maybe a token, maybe none (unknown token → empty → 401).
+- `@Lock(PESSIMISTIC_WRITE)` adds **`FOR UPDATE`** to that SELECT. Postgres then **locks the
+  row** until the transaction ends (commit or rollback). Any other transaction that tries to lock
+  the same row **waits**.
+- "Pessimistic" = we assume a conflict will happen, so we lock first. (The opposite,
+  *optimistic* locking with `@Version`, lets both run and fails one at the end; we used it on
+  `User`.)
+
+**Why the lock gives exactly one winner** (two tabs, same token, same moment):
+```
+time   Request A                                Request B
+ 1     SELECT ... FOR UPDATE  → gets the row     SELECT ... FOR UPDATE  → WAITS (row locked)
+ 2     unused? yes → mark replaced_by = new id    ...waiting...
+ 3     insert the new token, COMMIT → lock freed  ...
+ 4                                                gets the row, now with replaced_by filled in
+ 5                                                unused? NO → reuse → revokeFamily → 401
+```
+Without the lock, both would read "unused" at step 1, and both would rotate: two winners, and
+reuse detection never fires.
+
+```java
+  @Modifying
+  @Query("""
+      UPDATE RefreshToken t SET t.revokedAt = :now
+      WHERE t.familyId = :familyId AND t.revokedAt IS NULL""")
+  int revokeFamily(UUID familyId, Instant now);
+```
+- `@Query` = write the query yourself instead of deriving it from the name (no method name can
+  say "update"). The text is **JPQL**: it looks like SQL but uses the **class and field names**
+  (`RefreshToken`, `familyId`, `revokedAt`), not the table and column names; Hibernate translates
+  it to `UPDATE refresh_tokens SET revoked_at = ? WHERE family_id = ? AND revoked_at IS NULL`.
+- `:now` and `:familyId` are **named parameters**, filled from the method parameters with the same
+  names. (This works because Spring Boot compiles with `-parameters`, which keeps parameter
+  names in the class file.)
+- `@Modifying` tells Spring Data "this changes data, run it as an UPDATE, not as a SELECT".
+  Without it Spring refuses to run the query.
+- `AND t.revokedAt IS NULL`: don't overwrite the time on tokens that were already revoked, so
+  `revoked_at` keeps the **first** revocation time (useful for investigations).
+- Returns `int` = how many rows were updated (could be logged: "revoked 4 tokens of family X").
+- **One statement for the whole family**, however many tokens it has, instead of loading every
+  row into Java and saving each one.
+- Advanced: a bulk UPDATE goes straight to the database and skips Hibernate's in-memory copies.
+  An entity already loaded in the same transaction still shows `revokedAt = null` afterwards.
+  We don't read it again after revoking, so it doesn't matter here; if you ever do, use
+  `@Modifying(clearAutomatically = true)`.
+
+### When is `revokeFamily` called?
+Only from our own service code; a repository method never runs by itself. Two places:
+
+| When | Where | Step |
+| --- | --- | --- |
+| **Reuse detected**: a refresh arrives with a token that is already used (`replaced_by` set) or already revoked | `RefreshTokenService.rotate(...)` | D2 (now) |
+| **Logout**: the user logs out, so the whole login session (family) ends | logout service | 1d |
+
+In the refresh flow:
+```
+POST /auth/refresh (cookie rt=...)
+  → hash = sha256(cookie)
+  → findByTokenHash(hash)  [row locked]
+       empty            → 401
+       NOT unused       → revokeFamily(familyId, now) → 401   ← HERE
+       expired          → 401
+       unused           → markReplacedBy(new id), save new token → 200
+```
+(Order fixed on 2026-12-08 to match the code: reuse is checked **before** expiry, so an old
+stolen token that has also expired still triggers the family revocation.)
+
+## Q20. D2: `RefreshTokenService` from zero (the big picture, then every line)
+
+**Learner:** "Most of this refresh-token coding is new to me." (2026-12-08)
+
+### 1. The big picture in plain words
+Think of a **cinema wristband** and a **ticket stub**:
+- The **access token** (JWT, 15 min) is the wristband: anyone can check it without asking the
+  desk (the signature proves it), but it expires fast, so a stolen one is useful only briefly.
+- The **refresh token** (7 days) is the stub you hand back at the desk to get a **new wristband**.
+  The desk keeps a list, tears up the old stub and gives you a **new stub** every time. That is
+  **rotation**.
+- If someone shows a stub that was **already torn up**, the desk knows two people hold copies
+  (you and a thief). It can't tell who is who, so it **cancels every stub from that visit**
+  (the **family**) and both must log in again. That is **reuse detection**.
+
+```
+LOGIN      password ok → access token (JSON body) + refresh token R1 (cookie)   family F starts
+REFRESH    R1 → ok → new access token + R2      (R1.replaced_by = R2)
+REFRESH    R2 → ok → new access token + R3      (R2.replaced_by = R3)
+THIEF      R1 again → R1 already used → REUSE → revoke R1, R2, R3 (all of F) → 401
+YOU        R3 → revoked → 401 → log in again (new family G)
+```
+
+### 2. What is in the database vs what the user holds
+| | User's browser (cookie `rt`) | Database (`refresh_tokens`) |
+| --- | --- | --- |
+| The token | **raw** value, 43 chars, e.g. `q3Jx...` | only `token_hash` = SHA-256 of it (64 hex chars) |
+| If leaked | the attacker can refresh | useless: you can't turn a hash back into the token |
+
+Same idea as passwords (Q2). Why SHA-256 and not bcrypt here? bcrypt is slow on purpose because
+passwords are short and guessable. Our token is 256 random bits: nobody can guess it, so a fast
+hash is enough, and a fast hash lets us **look the row up by hash** (`WHERE token_hash = ?`).
+bcrypt adds a random salt, so the same token would give a different hash each time and we could
+never find the row.
+
+### 3. The class, piece by piece
+```java
+@Service
+public class RefreshTokenService {
+  private static final int TOKEN_BYTES = 32; // 256 bits
+```
+- `@Service`: Spring creates one instance at startup and can inject it into controllers.
+- 32 bytes = 256 bits of randomness: guessing it is like guessing a private key. (Constant, not a
+  magic number, so Checkstyle is happy and the meaning is named.)
+
+```java
+  private final RefreshTokenRepository tokens;
+  private final SecurityProperties security;   // OUR class: com.ticketing.config
+  private final Clock clock;
+  private final SecureRandom random = new SecureRandom();
+
+  public RefreshTokenService(RefreshTokenRepository tokens, SecurityProperties security, Clock clock) { ... }
+```
+- **Constructor injection** (Q9): Spring sees 3 parameters, finds a bean for each and passes it in.
+- `SecureRandom` is **not** a bean, so we create it ourselves. Rule: a constructor parameter
+  must be something Spring has a bean for (the `String dummyHash` mistake in Q16).
+- `Clock` instead of `Instant.now()`: tests can fix the time (`FixedClockTestConfig`).
+
+```java
+  public record Rotation(UUID userId, String refreshToken) {}
+```
+- A small result type (record, Q10) because `rotate` must return **two** things: who the user is
+  (to build the new access token) and the new raw refresh token (for the cookie).
+- Nested inside the service because nobody else needs it.
+
+#### `issueForNewLogin` (called by login in D3)
+```java
+  @Transactional
+  public String issueForNewLogin(UUID userId, String ip, String userAgent) {
+    String raw = newRawToken();
+    tokens.save(RefreshToken.issue(userId, UUID.randomUUID(), sha256Hex(raw),
+        security.refreshTokenTtl(), ip, userAgent, clock));
+    return raw;
+  }
+```
+1. Make a random raw token.
+2. Save a row with its **hash**, a **new family id** (`UUID.randomUUID()`: every login is a new
+   family), expiry = now + 7 days, plus ip and user agent (for "your sessions" pages and
+   investigations).
+3. Return the **raw** token. This is the only moment it exists in plain form on the server; the
+   controller puts it in the cookie and it is gone.
+
+#### `rotate` (called by `POST /auth/refresh` in D3)
+```java
+  @Transactional
+  public Rotation rotate(String rawToken, String ip, String userAgent) {
+    RefreshToken current = tokens.findByTokenHash(sha256Hex(rawToken))
+        .orElseThrow(InvalidRefreshTokenException::new);
+```
+- Hash what the cookie gave us and look for that hash. **Row is locked** (`FOR UPDATE`, Q19)
+  until this transaction ends.
+- No row → unknown or forged token → 401.
+
+```java
+    if (!current.isUnused()) {
+      tokens.revokeFamily(current.getFamilyId(), Instant.now(clock));
+      throw new InvalidRefreshTokenException();
+    }
+```
+- `isUnused()` = not revoked and not replaced. If it **is** used, someone is replaying an old
+  token → revoke the whole family → 401.
+- Checked **before** expiry on purpose: an old stolen token is often also expired, and we still
+  want the alarm to fire.
+- ⚠ **Planned trap**: we write to the database and then throw, inside `@Transactional`. Keep this
+  in mind for D3.
+
+```java
+    if (current.isExpired(clock)) {
+      throw new InvalidRefreshTokenException();
+    }
+```
+- Older than 7 days → 401, user logs in again. Not reuse, so nothing is revoked.
+
+```java
+    String newRaw = newRawToken();
+    RefreshToken next = RefreshToken.issue(current.getUserId(), current.getFamilyId(),
+        sha256Hex(newRaw), security.refreshTokenTtl(), ip, userAgent, clock);
+    tokens.save(next);
+    current.markReplacedBy(next.getId());
+    return new Rotation(current.getUserId(), newRaw);
+  }
+```
+- The successor gets the **same family id**, so one `revokeFamily` covers the whole chain.
+- It gets a **fresh 7 days** (sliding session: an active user stays logged in).
+- `markReplacedBy` only changes the Java object. No `save()` needed: `current` was loaded in this
+  transaction, so Hibernate notices the change (**dirty checking**, Q4) and writes the UPDATE at
+  commit.
+- Return the user id + the new raw token.
+
+#### The two helpers
+```java
+  private String newRawToken() {
+    byte[] bytes = new byte[TOKEN_BYTES];
+    random.nextBytes(bytes);
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+  }
+```
+- Fill 32 bytes with randomness from the operating system.
+- Bytes are not text, so encode them. **Base64url** uses `A-Z a-z 0-9 - _` only, safe in cookies
+  and URLs (normal Base64 has `+ /`). `withoutPadding()` drops the trailing `=`. 32 bytes → 43
+  characters. Our test checks exactly this.
+
+```java
+  private static String sha256Hex(String value) {
+    byte[] digest = MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8));
+    return HexFormat.of().formatHex(digest);
+  }
+```
+- `MessageDigest` = Java's built-in hashing. SHA-256 gives 32 bytes; `HexFormat` writes them as
+  64 hex characters (`0-9a-f`), which is why the column is `varchar(64)`.
+- The `try/catch NoSuchAlgorithmException` exists only because the method signature forces it;
+  every Java runtime must ship SHA-256, so it never happens.
+- `static`: it uses no fields.
+
+### 4. `SecureRandom` vs `Random` (interview favourite)
+| | `java.util.Random` | `java.security.SecureRandom` |
+| --- | --- | --- |
+| Source | a simple formula from a 48-bit seed | the operating system's cryptographic randomness |
+| Predictable? | **yes**: a few outputs reveal the seed, then every future value | no |
+| Use for | games, shuffling test data | tokens, keys, password-reset links, session ids |
+
+### 5. The other D2 changes
+- `InvalidRefreshTokenException`: an `ApiException` (Q3) with 401 / `UNAUTHENTICATED` /
+  "Please log in again." **One message for every failure** (unknown, reused, expired): the client
+  needs only "log in again", and an attacker learns nothing about which case hit.
+- `SecurityProperties.refreshTokenTtl` + yml `refresh-token-ttl: 7d`. `@DurationMin(hours = 1)`:
+  a typo like `7m` stops startup instead of logging everyone out every few minutes.
+
+### 6. Mistakes found in review
+| Mistake | Effect | Fix |
+| --- | --- | --- |
+| `import org.springframework.boot...SecurityProperties` (5th time this trap) | no `refreshTokenTtl()` → compile error | `com.ticketing.config.SecurityProperties` |
+| No constructor | final fields never set → compile error | 3-parameter constructor |
+| 6 imports missing (`Instant`, `Base64`, `HexFormat`, `MessageDigest`, `NoSuchAlgorithmException`, `StandardCharsets`) | compile error | added; Spotless sorts them |
+
+### 7. Self-check (answer out loud)
+1. Why can we store SHA-256 instead of bcrypt for refresh tokens, and why must we?
+2. Why does a rotated token get the same family id but a new expiry?
+3. Why is reuse checked before expiry?
+4. Why is there no `save(current)` after `markReplacedBy`?
+5. What would go wrong with `new Random()`?
+
+## Q21. Why is the `RefreshCookie` record inside the body of `SecurityProperties`?
+
+**Learner:** "Why is the refreshCookie record inside the body of SecurityProperties?" (2026-12-08)
+
+- The YAML is nested, so the Java is nested. `refresh-cookie:` holds **three** values (`name`,
+  `same-site`, `secure`), so it needs its own type; Spring binds the child keys into a
+  `RefreshCookie` and passes it to the `SecurityProperties` constructor.
+- Two different things, both needed:
+  - `public record RefreshCookie(...) {}` in the **body** = the **type** (the shape).
+  - `@NotNull @Valid RefreshCookie refreshCookie` in the **header** = the **component** (holds the
+    value; `security.refreshCookie()` returns it). The first attempt had only the type, so the
+    YAML had nowhere to bind and was silently ignored.
+- Why nested and not a separate file: it only means something as part of the security settings;
+  the name `SecurityProperties.RefreshCookie` says where it belongs. Flat fields
+  (`refreshCookieName`, ...) would not match the SPEC YAML and give a 7-parameter constructor.
+- Java facts: a record body may hold nested types, static fields and methods, but no extra
+  instance fields. A nested record is automatically `static`. Outside the file: write
+  `SecurityProperties.RefreshCookie`.
+- `@Valid` makes the validator look **inside** the nested object; without it `@NotBlank name`
+  would be ignored and a blank name would only fail at runtime.
+- `boolean secure` has no `@NotNull`: a primitive can't be null; a missing key means `false`.
+
+## Q22. D3: what changed in `login` (signature, `ip`, `userAgent`, the three new lines)
+
+**Learner:** "In 2.3 I did not understand points 2, 3 and 4." (2026-12-08)
+
+- `@Transactional(readOnly = true)` → `@Transactional`: login now **writes** a refresh token. The
+  INSERT in `RefreshTokenService` joins the outer transaction, and a read-only one makes Postgres
+  refuse: "cannot execute INSERT in a read-only transaction".
+- Return type `String` → `IssuedTokens`: a method returns one thing, so two tokens go in a record.
+- New parameters `ip`, `userAgent`: stored with the token (columns in V3) for a future "your
+  sessions" page and for investigating a reuse alarm. Only the controller sees the HTTP request,
+  so it reads them (`getRemoteAddr()`, the `User-Agent` header) and passes them in.
+- The end of the method: create the access token, keep it in a variable, create the refresh token
+  (`issueForNewLogin`, new family), return both.
+- `refresh` uses `Optional.filter(u -> u.getStatus() == ACTIVE)`: a blocked or deleted user
+  becomes "empty" → `orElseThrow` → 401. `u -> ...` is a lambda (a tiny inline function).
+
+## Q23. D3 review: the controller, and a compile that lied
+
+- `ResponseEntity<LoginResponse>` instead of `LoginResponse`: we need a header (`Set-Cookie`),
+  and `ResponseEntity` = status + headers + body.
+- `ResponseCookie` (Spring) builds the header; the old servlet `Cookie` can't set `SameSite`.
+- `WebUtils.getCookie(request, name)` finds one cookie or returns `null` (→ 401).
+- User agent cut to 255 characters: the column is `varchar(255)`; a longer one would be a 500.
+- **The compile that lied:** after changing `LoginService`, `./mvnw compile` said exit 0 although
+  `LoginController` still called the old method. Maven's incremental compile didn't recompile the
+  unchanged controller and kept its old `.class`. `./mvnw clean compile` showed the real error.
+  Rule: if a build passes when you expect it to fail, run `clean` (CI always starts clean).
+- PowerShell splits `-Dsurefire.failIfNoSpecifiedTests=false` at the dot → "Unknown lifecycle
+  phase". Quote every `-D...` argument in PowerShell.
+
+## Q24. Break-it: why did the family survive? (`noRollbackFor`)
+
+**Learner's answer:** "It rolls back the revoke; use noRollbackFor." Correct.
+
+- `@Transactional` = all or nothing. When the method throws a RuntimeException, Spring **rolls
+  back**, which undoes the `UPDATE` from `revokeFamily`. The 401 still went out, but the family
+  stayed alive (tests: expected 401, was 200 at lines 142 and 177).
+- Fix: `@Transactional(noRollbackFor = InvalidRefreshTokenException.class)`: "this exception is
+  a normal answer, commit anyway". Safe for the other 401s (unknown, expired): they write nothing.
+  Any other exception (DB error, bug) still rolls back.
+- **Bonus (interview):** if `LoginService.refresh` were also `@Transactional`, `rotate` would
+  **join** it. The inner proxy wouldn't mark rollback, but the exception travels on to the outer
+  proxy, which uses the default rules and rolls back the whole (single) transaction. The
+  **outermost** transaction decides. That is why `refresh` has none.
+- Why not `REQUIRES_NEW` for the revoke: a second transaction on a second connection would wait
+  for the row lock our first transaction holds, while the first waits for the second: deadlock.
+- Drill 2 (by hand, curl): victim refresh 200, thief replay 401, victim again 401; the DB showed
+  one family, the first token used, both revoked, only hashes. Evidence in the card, section 5b.
+- Shell lesson: in bash `<user>` means "read input from a file named user"; placeholders in
+  angle brackets must be replaced before running.

@@ -15,7 +15,7 @@ app/
 ├── config/                          ← app-wide setup (beans, filters, settings)
 │   ├── SecurityConfig.java          the security rules: who may call what
 │   ├── JwtKeyConfig.java            the RSA key + JwtEncoder (sign) + JwtDecoder (verify)
-│   ├── SecurityProperties.java      settings: issuer, audience, token lifetime
+│   ├── SecurityProperties.java      settings: issuer, audience, token lifetimes, refresh cookie
 │   ├── RequiredProdSecrets.java     prod: refuse to start if a secret is missing
 │   ├── RequestIdFilter.java         gives every request an X-Request-Id
 │   └── ClockConfig.java             the UTC Clock bean ("what time is it")
@@ -27,13 +27,14 @@ app/
 └── identity/internal/               ← the identity module
     ├── api/          HTTP in/out    controllers + request/response records
     ├── application/  the logic      services + exceptions + PasswordConfig
-    ├── domain/       the data       User entity, UserStatus enum
-    └── infra/        the database   UserRepository
+    ├── domain/       the data       User, UserStatus, RefreshToken (1c)
+    └── infra/        the database   UserRepository, RefreshTokenRepository (1c)
 
 resources/
-├── application.yml                  ticketing.security.* settings
-├── application-prod.yml             prod reads DB_* from environment variables
-└── db/migration/V2__users.sql       creates the users table
+├── application.yml                  ticketing.security.* settings (+ refresh-token-ttl, refresh-cookie)
+├── application-prod.yml             prod reads DB_* from env; refresh cookie secure: true
+├── db/migration/V2__users.sql       creates the users table
+└── db/migration/V3__refresh_tokens.sql   creates refresh_tokens (1c)
 ```
 
 **The layer rule** (each layer only calls the one below it):
@@ -71,7 +72,10 @@ PasswordConfig ──▶ PasswordEncoder (bcrypt, cost 12)
                                    │            │
                                    ▼            ▼
                          TokenService (JwtEncoder, SecurityProperties, Clock)
-                         LoginService (UserRepository, PasswordEncoder, TokenService)
+                         RefreshTokenService (RefreshTokenRepository, SecurityProperties, Clock)
+                                        └─ creates its own SecureRandom (not a bean)
+                         LoginService (UserRepository, PasswordEncoder, TokenService,
+                                       RefreshTokenService)
                                         └─ makes dummyHash once here (~230 ms)
                          RegistrationService (UserRepository, PasswordEncoder, Clock)
                          UserProfileService (UserRepository)
@@ -94,7 +98,7 @@ HTTP request
    │
    ▼
 ② Spring Security filter chain   (rules from SecurityConfig)
-   │   • path is public (permitAll)?  register, login, health, jwks, swagger, /error → go on
+   │   • path is public (permitAll)?  register, login, refresh, health, jwks, swagger, /error → go on
    │   • otherwise: needs "Authorization: Bearer <token>"
    │        no token / bad token  → 401 here, controller never runs
    │        good token            → JwtDecoder (see §5) → caller is "authenticated"
@@ -151,9 +155,10 @@ RegisterController builds RegisterResponse(id, email, displayName)
 Client {email, password}
    │
    ▼  SecurityConfig: permitAll (public)
-LoginController.login(@Valid LoginRequest)                 ✗ → 400 VALIDATION_FAILED
+LoginController.login(@Valid LoginRequest, HttpServletRequest)   ✗ → 400 VALIDATION_FAILED
+   │   reads ip (getRemoteAddr) + User-Agent (cut to 255 chars)
    ▼
-LoginService.login(email, password)                        @Transactional(readOnly = true)
+LoginService.login(email, password, ip, userAgent)         @Transactional (writes since 1c)
    ├─ UserRepository.findByEmailIgnoreCase(email) → Optional<User>
    │
    ├─ empty (unknown email):
@@ -168,19 +173,29 @@ LoginService.login(email, password)                        @Transactional(readOn
               ├─ SecurityProperties: issuer, audience, accessTokenTtl (15m)
               ├─ claims: sub=user id, iss, aud, iat, exp=now+15m, jti, roles=["USER"]
               └─ JwtEncoder.encode(...)   signs with the PRIVATE key (RS256, kid in header)
+     → RefreshTokenService.issueForNewLogin(userId, ip, userAgent)          (1c)
+              ├─ 32 bytes SecureRandom → Base64url = raw token (43 chars)
+              ├─ RefreshToken.issue(userId, NEW family id, sha256Hex(raw), 7d, ip, ua, clock)
+              └─ RefreshTokenRepository.save(...)   INSERT: only the HASH is stored
+     → return IssuedTokens(access, raw refresh)
    │
    ▼
-LoginController builds LoginResponse(token, "Bearer", SecurityProperties.accessTokenTtl in seconds)
+LoginController.withRefreshCookie(tokens)
+   ├─ ResponseCookie rt=<raw>; HttpOnly; SameSite=Strict; Path=/api/v1/auth; Max-Age=604800
+   │                         (+ Secure in prod, from SecurityProperties.refreshCookie)
+   └─ body LoginResponse(accessToken, "Bearer", 900)
    │
    ▼
-200 OK {"accessToken": "eyJ...", "tokenType": "Bearer", "expiresIn": 900}
+200 OK   Set-Cookie: rt=...
+         {"accessToken": "eyJ...", "tokenType": "Bearer", "expiresIn": 900}
 ```
 
 | File | Uses |
 | --- | --- |
-| `api/LoginController` | `LoginRequest`, `LoginResponse`, `LoginService`, `SecurityProperties` |
-| `application/LoginService` | `UserRepository`, `PasswordEncoder`, `TokenService`, `User`, `UserStatus`, `InvalidCredentialsException` |
+| `api/LoginController` | `LoginRequest`, `LoginResponse`, `LoginService`, `SecurityProperties`, `ResponseCookie` |
+| `application/LoginService` | `UserRepository`, `PasswordEncoder`, `TokenService`, `RefreshTokenService`, `User`, `UserStatus`, `InvalidCredentialsException` |
 | `application/TokenService` | `JwtEncoder` (from `JwtKeyConfig`), `SecurityProperties`, `Clock` |
+| `application/RefreshTokenService` | `RefreshTokenRepository`, `RefreshToken`, `SecurityProperties`, `Clock`, `SecureRandom` |
 
 **What a token looks like:**
 ```
@@ -238,12 +253,65 @@ The `kid` in the JWKS matches the `kid` in every token header.
 
 ---
 
+## 6b. Refresh: `POST /api/v1/auth/refresh` (1c)
+
+```
+Browser   Cookie: rt=<raw>      (no Authorization header: the access token has expired)
+   │
+   ▼  SecurityConfig: permitAll (the cookie is the proof, checked below)
+LoginController.refresh(HttpServletRequest)
+   ├─ WebUtils.getCookie(request, "rt")     none → InvalidRefreshTokenException → 401
+   ▼
+LoginService.refresh(raw, ip, userAgent)    NOT @Transactional (on purpose, see ⚠ below)
+   │
+   ├─▶ RefreshTokenService.rotate(raw, ip, ua)
+   │      @Transactional(noRollbackFor = InvalidRefreshTokenException.class)
+   │      ├─ RefreshTokenRepository.findByTokenHash(sha256Hex(raw))   SELECT ... FOR UPDATE (row locked)
+   │      │     empty                 → 401
+   │      ├─ !isUnused() (used/revoked) → revokeFamily(familyId, now)  UPDATE whole family
+   │      │                              → 401, and the UPDATE is COMMITTED (noRollbackFor)
+   │      ├─ isExpired(clock)         → 401
+   │      └─ OK: RefreshToken.issue(same userId, SAME family, new hash, fresh 7d) → save
+   │             current.markReplacedBy(next.id)   (dirty checking writes it at commit)
+   │             → Rotation(userId, new raw)       COMMIT → row lock released
+   │
+   ├─▶ UserRepository.findById(userId).filter(ACTIVE)   gone/blocked → 401
+   └─▶ TokenService.issueAccessToken(user)              new 15-min JWT
+   │
+   ▼
+LoginController.withRefreshCookie(...)   same as login: new rt cookie + access token in the body
+   ▼
+200 OK   Set-Cookie: rt=<NEW raw>   {"accessToken": "eyJ...", "tokenType": "Bearer", "expiresIn": 900}
+```
+
+**Token family over time:**
+```
+login  → R1 (family F)
+refresh R1 → R2   (R1.replaced_by = R2)
+refresh R2 → R3   (R2.replaced_by = R3)
+replay R1  → R1 is used → revokeFamily(F): R1, R2, R3 all revoked → 401 for everyone in F
+```
+
+⚠ **Why `LoginService.refresh` has no `@Transactional`:** if it had one, `rotate` would join it,
+and the OUTER proxy (default rules) would roll back on the 401 exception, undoing the revoke
+despite `noRollbackFor` on `rotate`. The outermost transaction decides.
+
+| File | Uses |
+| --- | --- |
+| `api/LoginController` | `WebUtils`, `LoginService`, `SecurityProperties`, `InvalidRefreshTokenException` |
+| `application/LoginService.refresh` | `RefreshTokenService`, `UserRepository`, `TokenService` |
+| `application/RefreshTokenService.rotate` | `RefreshTokenRepository`, `RefreshToken`, `InvalidRefreshTokenException` |
+| `infra/RefreshTokenRepository` | `RefreshToken`; the table from `V3__refresh_tokens.sql` |
+
+---
+
 ## 7. When something goes wrong: errors
 
 ```
 any service/controller throws an ApiException subclass
    │   EmailAlreadyRegisteredException  → 409 EMAIL_TAKEN
    │   InvalidCredentialsException      → 401 UNAUTHENTICATED
+   │   InvalidRefreshTokenException     → 401 UNAUTHENTICATED "Please log in again." (1c)
    ▼
 GlobalExceptionHandler (web/)
    └─ ProblemDetail JSON: {status, title, detail, code, traceId (= X-Request-Id)}
@@ -265,7 +333,8 @@ no/bad token → Spring Security answers 401 itself, BEFORE any controller
 | `/users/me` with token, no token, tampered token | `identity/LoginIntegrationTest` |
 | JWKS public only, kid matches | `identity/LoginIntegrationTest` |
 | Prod: actuator locked (401/404), swagger off, secrets fail-fast, JSON logs | `ProdProfileTest` (dummy keys from `support/TestRsaKeys`) |
-| Table exists, migrations 1 and 2 applied | `FlywayMigrationIntegrationTest` |
+| Refresh cookie, hash-only, rotation, no/unknown/expired token, reuse revokes the family, other families unaffected, concurrent refresh has one winner | `identity/RefreshIntegrationTest` (1c) |
+| Tables exist, migrations 1, 2 and 3 applied | `FlywayMigrationIntegrationTest` |
 | bcrypt cost measurement | `identity/BcryptCostDrillTest` |
 
 ---
@@ -275,5 +344,5 @@ no/bad token → Spring Security answers 401 itself, BEFORE any controller
 | Date | Part | What changed in this map |
 | --- | --- | --- |
 | 2026-12-07 | 1a + 1b | First version: register, login, access token, `/users/me`, JWKS, prod keys, errors |
-| | 1c | (next) refresh token + rotation: new table, refresh endpoint, token family |
+| 2026-12-08 | 1c | Refresh tokens: V3 table, new files in the map, beans in §1, refresh in the gates (§2), login now issues the cookie (§4), new §6b refresh flow + family timeline + the transaction trap, new error (§7), new test row (§8) |
 | | 1d | (next) logout, CSRF for cookie endpoints, attack tests |

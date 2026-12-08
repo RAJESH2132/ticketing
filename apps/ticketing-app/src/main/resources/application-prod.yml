@@ -4,6 +4,10 @@ spring:
     url: ${DB_URL}
     username: ${DB_USERNAME}
     password: ${DB_PASSWORD}
+ticketing:
+  security:
+    refresh-cookie:
+      secure: true
 logging:
   structured:
     format:

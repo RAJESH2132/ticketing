@@ -10,21 +10,30 @@ import org.springframework.transaction.annotation.Transactional;
 
 @Service
 public class LoginService {
+
+  /** What login and refresh hand back to the controller. */
+  public record IssuedTokens(String accessToken, String refreshToken) {}
+
   private final UserRepository users;
   private final PasswordEncoder passwordEncoder;
   private final TokenService tokenService;
   private final String dummyHash;
+  private final RefreshTokenService refreshTokens;
 
   public LoginService(
-      UserRepository users, PasswordEncoder passwordEncoder, TokenService tokenService) {
+      UserRepository users,
+      PasswordEncoder passwordEncoder,
+      TokenService tokenService,
+      RefreshTokenService refreshTokens) {
     this.users = users;
     this.passwordEncoder = passwordEncoder;
     this.tokenService = tokenService;
     this.dummyHash = passwordEncoder.encode("dummy-password-for-equal-timing");
+    this.refreshTokens = refreshTokens;
   }
 
-  @Transactional(readOnly = true)
-  public String login(String email, String password) {
+  @Transactional
+  public IssuedTokens login(String email, String password, String ip, String userAgent) {
     Optional<User> found = users.findByEmailIgnoreCase(email);
     if (found.isEmpty()) {
       passwordEncoder.matches(password, dummyHash);
@@ -36,6 +45,19 @@ public class LoginService {
         || user.getStatus() != UserStatus.ACTIVE) {
       throw new InvalidCredentialsException();
     }
-    return tokenService.issueAccessToken(user);
+    String access = tokenService.issueAccessToken(user);
+    String refresh = refreshTokens.issueForNewLogin(user.getId(), ip, userAgent);
+    return new IssuedTokens(access, refresh);
+  }
+
+  /** NOT @Transactional on purpose: we'll see why when the tests fail. */
+  public IssuedTokens refresh(String rawRefreshToken, String ip, String userAgent) {
+    RefreshTokenService.Rotation rotation = refreshTokens.rotate(rawRefreshToken, ip, userAgent);
+    User user =
+        users
+            .findById(rotation.userId())
+            .filter(u -> u.getStatus() == UserStatus.ACTIVE)
+            .orElseThrow(InvalidRefreshTokenException::new);
+    return new IssuedTokens(tokenService.issueAccessToken(user), rotation.refreshToken());
   }
 }

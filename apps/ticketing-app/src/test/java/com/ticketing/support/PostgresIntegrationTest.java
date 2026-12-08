@@ -64,6 +64,34 @@ public abstract class PostgresIntegrationTest {
     return http.send(request, HttpResponse.BodyHandlers.ofString());
   }
 
+  /**
+   * POST with no body and a Cookie header, e.g. postWithCookie("/api/v1/auth/refresh", "rt=...").
+   */
+  protected HttpResponse<String> postWithCookie(String path, String cookieHeader)
+      throws IOException, InterruptedException {
+    HttpRequest request =
+        request(path)
+            .header("Cookie", cookieHeader)
+            .POST(HttpRequest.BodyPublishers.noBody())
+            .build();
+    return http.send(request, HttpResponse.BodyHandlers.ofString());
+  }
+
+  /** The full Set-Cookie header for one cookie name (value plus attributes), or fails. */
+  protected static String setCookieHeader(HttpResponse<String> response, String name) {
+    return response.headers().allValues("Set-Cookie").stream()
+        .filter(header -> header.startsWith(name + "="))
+        .findFirst()
+        .orElseThrow(() -> new AssertionError("No Set-Cookie for '" + name + "'"));
+  }
+
+  /** Only the value of a cookie set by the response, e.g. the raw refresh token. */
+  protected static String cookieValue(HttpResponse<String> response, String name) {
+    String header = setCookieHeader(response, name);
+    int end = header.indexOf(';');
+    return header.substring(name.length() + 1, end < 0 ? header.length() : end);
+  }
+
   private HttpRequest.Builder request(String path) {
     return HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
   }

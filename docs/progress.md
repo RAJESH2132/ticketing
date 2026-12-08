@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 1, P1-T1 Local authentication: 1a, 1b done; 1c refresh rotation next
+## Current: Phase 1, P1-T1 Local authentication: 1a, 1b done; 1c built and green (commit next); then 1d
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -141,8 +141,28 @@ Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers give
 - [x] 1b (2026-12-07): SecurityConfig (stateless, deny by default), JwtKeyConfig (RSA key,
       JwtEncoder/JwtDecoder with iss + aud validators), SecurityProperties, TokenService,
       LoginService (dummy-hash timing), login, `/users/me`, prod keys from env, JWKS endpoint.
-      `./mvnw verify` → 48 tests, 0 failures, BUILD SUCCESS. Notes Q15, Q16.
-- [ ] 1c refresh rotation; 1d logout, CSRF, attack tests; quiz; PR
+      `./mvnw verify` → 48 tests, 0 failures, BUILD SUCCESS. Notes Q15, Q16. Commit 5d65a0e.
+      Flow map: `docs/notes/p1-t1-auth-flow.md` (update after every part).
+- [ ] 1c refresh rotation (in progress, 2026-12-07, not committed):
+  - [x] Explain + 2 check questions (Q2 partial → review queue; notes Q17)
+  - [x] Decision: strict concurrent refresh (option A) → ADR-005
+  - [x] Card `refresh-rotation.md` section 1
+  - [x] Tests first: `RefreshIntegrationTest` (9 tests), red as expected; Flyway test expects 1-3
+  - [x] D1 data: `V3__refresh_tokens.sql`, `RefreshToken`, `RefreshTokenRepository` (notes Q18, Q19)
+  - [x] D2 (2026-12-08) `RefreshTokenService` (random token, SHA-256, rotate, reuse → revokeFamily),
+        `InvalidRefreshTokenException`, `refreshTokenTtl` (7d, min 1h). Compiles. The
+        @Transactional rollback trap is left in on purpose; D3 tests expose it
+  - [x] D3 (2026-12-08) `refresh-cookie` settings (nested record, prod `secure: true`),
+        `LoginService` returns `IssuedTokens` + non-transactional `refresh`, `LoginController`
+        sets the cookie and serves `POST /auth/refresh`, SecurityConfig permitAll for refresh
+  - [x] Break-it 1: rollback trap (2 tests red: expected 401, was 200) → `noRollbackFor` → 9/9 green
+  - [x] Break-it 2: stolen refresh token replayed by hand with curl (200 / 401 / 401, DB shows
+        the family revoked); evidence in the card
+  - [x] `./mvnw verify` → 57 tests, 0 failures, 0 Checkstyle violations, BUILD SUCCESS
+  - [x] Card `refresh-rotation.md` sections 2-7; flow map §6b + changelog; notes Q20-Q24
+  - [ ] D3 check questions (HttpOnly cookie vs JSON body; why `Path=/api/v1/auth`) → learner
+  - [ ] Commit (learner)
+- [ ] 1d logout, CSRF + Origin check, attack tests; quiz; PR
 
 ### Next, in order
 

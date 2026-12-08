@@ -21,6 +21,11 @@ ticketing:
     issuer: http://localhost:8080
     audience: ticketing-api
     access-token-ttl: 15m
+    refresh-token-ttl: 7d
+    refresh-cookie:
+      name: rt
+      same-site: Strict
+      secure: false
 
 management:
   endpoints:
