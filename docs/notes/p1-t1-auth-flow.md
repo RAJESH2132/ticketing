@@ -13,7 +13,8 @@ Paths are shortened: `app/` = `apps/ticketing-app/src/main/java/com/ticketing/`,
 ```
 app/
 ├── config/                          ← app-wide setup (beans, filters, settings)
-│   ├── SecurityConfig.java          the security rules: who may call what
+│   ├── SecurityConfig.java          the security rules: who may call what, CSRF (1d)
+│   ├── OriginCheckFilter.java       cookie endpoints: Origin must be our frontend (1d)
 │   ├── JwtKeyConfig.java            the RSA key + JwtEncoder (sign) + JwtDecoder (verify)
 │   ├── SecurityProperties.java      settings: issuer, audience, token lifetimes, refresh cookie
 │   ├── RequiredProdSecrets.java     prod: refuse to start if a secret is missing
@@ -98,7 +99,11 @@ HTTP request
    │
    ▼
 ② Spring Security filter chain   (rules from SecurityConfig)
-   │   • path is public (permitAll)?  register, login, refresh, health, jwks, swagger, /error → go on
+   │   • only POST /auth/refresh and /auth/logout (the cookie endpoints, 1d):
+   │        OriginCheckFilter: Origin missing or not in cors-allowed-origins → 403
+   │        CsrfFilter:        X-XSRF-TOKEN header ≠ XSRF-TOKEN cookie       → 403
+   │   • path is public (permitAll)?  register, login, refresh, logout, health, jwks, swagger,
+   │     /error → go on
    │   • otherwise: needs "Authorization: Bearer <token>"
    │        no token / bad token  → 401 here, controller never runs
    │        good token            → JwtDecoder (see §5) → caller is "authenticated"
@@ -155,7 +160,9 @@ RegisterController builds RegisterResponse(id, email, displayName)
 Client {email, password}
    │
    ▼  SecurityConfig: permitAll (public)
-LoginController.login(@Valid LoginRequest, HttpServletRequest)   ✗ → 400 VALIDATION_FAILED
+LoginController.login(@Valid LoginRequest, HttpServletRequest, CsrfToken, HttpServletResponse)
+   │   ✗ → 400 VALIDATION_FAILED
+   │   csrfToken.getToken()  → Spring Security writes Set-Cookie: XSRF-TOKEN=<uuid>; Path=/  (1d)
    │   reads ip (getRemoteAddr) + User-Agent (cut to 255 chars)
    ▼
 LoginService.login(email, password, ip, userAgent)         @Transactional (writes since 1c)
@@ -180,13 +187,16 @@ LoginService.login(email, password, ip, userAgent)         @Transactional (write
      → return IssuedTokens(access, raw refresh)
    │
    ▼
-LoginController.withRefreshCookie(tokens)
-   ├─ ResponseCookie rt=<raw>; HttpOnly; SameSite=Strict; Path=/api/v1/auth; Max-Age=604800
-   │                         (+ Secure in prod, from SecurityProperties.refreshCookie)
+LoginController.withRefreshCookie(tokens, response)
+   ├─ refreshCookie(raw, 7d) → ResponseCookie rt=<raw>; HttpOnly; SameSite=Strict;
+   │                           Path=/api/v1/auth; Max-Age=604800 (+ Secure in prod)
+   ├─ response.addHeader(SET_COOKIE, ...)   ADD, not ResponseEntity.header(...): that would
+   │                                        REPLACE the XSRF-TOKEN cookie (Spring 7, 1d)
    └─ body LoginResponse(accessToken, "Bearer", 900)
    │
    ▼
-200 OK   Set-Cookie: rt=...
+200 OK   Set-Cookie: XSRF-TOKEN=...; Path=/              (readable by our frontend's JS)
+         Set-Cookie: rt=...; HttpOnly; ...               (never readable by JS)
          {"accessToken": "eyJ...", "tokenType": "Bearer", "expiresIn": 900}
 ```
 
@@ -256,8 +266,10 @@ The `kid` in the JWKS matches the `kid` in every token header.
 ## 6b. Refresh: `POST /api/v1/auth/refresh` (1c)
 
 ```
-Browser   Cookie: rt=<raw>      (no Authorization header: the access token has expired)
+Browser   Cookie: rt=<raw>; XSRF-TOKEN=<t>   X-XSRF-TOKEN: <t>   Origin: http://localhost:5173
+          (no Authorization header: the access token has expired)
    │
+   ▼  OriginCheckFilter → CsrfFilter (§2): wrong/missing Origin or header → 403, stop  (1d)
    ▼  SecurityConfig: permitAll (the cookie is the proof, checked below)
 LoginController.refresh(HttpServletRequest)
    ├─ WebUtils.getCookie(request, "rt")     none → InvalidRefreshTokenException → 401
@@ -305,6 +317,35 @@ despite `noRollbackFor` on `rotate`. The outermost transaction decides.
 
 ---
 
+## 6c. Logout: `POST /api/v1/auth/logout` (1d)
+
+```
+Browser   Cookie: rt=<raw>; XSRF-TOKEN=<t>   X-XSRF-TOKEN: <t>   Origin: http://localhost:5173
+   │
+   ▼  OriginCheckFilter → CsrfFilter: forged cross-site logout → 403, family untouched
+   ▼  SecurityConfig: permitAll
+LoginController.logout(HttpServletRequest, HttpServletResponse)
+   ├─ WebUtils.getCookie(request, "rt")      none → skip (still 204)
+   ├─ LoginService.logout(raw)
+   │     └─ RefreshTokenService.revokeFamilyOf(raw)        @Transactional (the lock needs one)
+   │           findByTokenHash(sha256Hex(raw))  [FOR UPDATE]
+   │             .ifPresent(t → revokeFamily(t.familyId, now))   unknown token → nothing
+   └─ response.addHeader(SET_COOKIE, refreshCookie("", Duration.ZERO))
+   ▼
+204 No Content   Set-Cookie: rt=; Path=/api/v1/auth; Max-Age=0; ...   → browser deletes it
+```
+- Same cookie name AND path as at login, or the browser keeps the old cookie.
+- The access token is NOT revoked: it dies within 15 minutes (stateless; notes Q25).
+- Other devices (other families) stay logged in.
+
+| File | Uses |
+| --- | --- |
+| `api/LoginController.logout` | `WebUtils`, `LoginService`, `SecurityProperties` |
+| `application/RefreshTokenService.revokeFamilyOf` | `RefreshTokenRepository` (`findByTokenHash`, `revokeFamily`) |
+| `config/OriginCheckFilter` | `RequestMatcher` (refresh + logout), `SecurityProperties.corsAllowedOrigins` |
+
+---
+
 ## 7. When something goes wrong: errors
 
 ```
@@ -320,6 +361,7 @@ invalid request body (@Valid fails) → MethodArgumentNotValidException
    └─ GlobalExceptionHandler → 400 VALIDATION_FAILED + errors[{field, message}]
 
 no/bad token → Spring Security answers 401 itself, BEFORE any controller
+wrong/missing Origin or CSRF header on refresh/logout → 403, BEFORE any controller (1d)
 ```
 
 ---
@@ -334,6 +376,9 @@ no/bad token → Spring Security answers 401 itself, BEFORE any controller
 | JWKS public only, kid matches | `identity/LoginIntegrationTest` |
 | Prod: actuator locked (401/404), swagger off, secrets fail-fast, JSON logs | `ProdProfileTest` (dummy keys from `support/TestRsaKeys`) |
 | Refresh cookie, hash-only, rotation, no/unknown/expired token, reuse revokes the family, other families unaffected, concurrent refresh has one winner | `identity/RefreshIntegrationTest` (1c) |
+| Logout: 204 + cookie deleted, refresh after logout 401, other devices fine, no/unknown cookie 204 | `identity/LogoutIntegrationTest` (1d) |
+| CSRF + Origin on refresh/logout (403s, token not used up), XSRF cookie readable, Bearer exempt | `identity/CsrfProtectionIntegrationTest` (1d) |
+| Forged access tokens: expired, `alg: none`, wrong audience/issuer, other key → 401 (+ valid control) | `identity/ForgedAccessTokenIntegrationTest` (1d) |
 | Tables exist, migrations 1, 2 and 3 applied | `FlywayMigrationIntegrationTest` |
 | bcrypt cost measurement | `identity/BcryptCostDrillTest` |
 
@@ -345,4 +390,4 @@ no/bad token → Spring Security answers 401 itself, BEFORE any controller
 | --- | --- | --- |
 | 2026-12-07 | 1a + 1b | First version: register, login, access token, `/users/me`, JWKS, prod keys, errors |
 | 2026-12-08 | 1c | Refresh tokens: V3 table, new files in the map, beans in §1, refresh in the gates (§2), login now issues the cookie (§4), new §6b refresh flow + family timeline + the transaction trap, new error (§7), new test row (§8) |
-| | 1d | (next) logout, CSRF for cookie endpoints, attack tests |
+| 2026-12-09 | 1d | `OriginCheckFilter` in the map; Origin + CSRF gates in §2; login sends the XSRF cookie and adds (not sets) `rt` (§4); refresh needs CSRF + Origin (§6b); new §6c logout; 403s in §7; 3 new test rows in §8 |

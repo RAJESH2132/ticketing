@@ -161,8 +161,26 @@ Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers give
   - [x] `./mvnw verify` → 57 tests, 0 failures, 0 Checkstyle violations, BUILD SUCCESS
   - [x] Card `refresh-rotation.md` sections 2-7; flow map §6b + changelog; notes Q20-Q24
   - [ ] D3 check questions (HttpOnly cookie vs JSON body; why `Path=/api/v1/auth`) → learner
-  - [ ] Commit (learner)
-- [ ] 1d logout, CSRF + Origin check, attack tests; quiz; PR
+  - [x] Commit 5aebaee (learner)
+- [ ] 1d (started 2026-12-09) logout, CSRF + Origin check, attack tests; quiz; PR
+  - [x] Explain + 2 check questions (both correct; notes Q25); decision: missing Origin → 403
+  - [x] Tests first: `LogoutIntegrationTest` (5), `CsrfProtectionIntegrationTest` (8),
+        `ForgedAccessTokenIntegrationTest` (6); `RefreshIntegrationTest` now calls refresh with
+        CSRF + Origin (`postFromFrontend` helper). Red as expected: Csrf 7/8 fail, Logout 4/5
+        fail; Forged 6/6 and Refresh 9/9 green (1b/1c defences already hold)
+  - Carry-over to P2-T4: nightly ShedLock job deleting refresh_tokens a week past expiry (notes Q26)
+  - [x] Build: logout (`revokeFamilyOf`, 204 + `Max-Age=0`), CSRF (`csrf.spa()` + matcher for
+        refresh/logout, token loaded at login), `OriginCheckFilter` + `cors-allowed-origins`
+  - [x] Found: `ResponseEntity.header(SET_COOKIE)` replaced the XSRF cookie (Spring 7 header
+        adapter) → cookies added with `HttpServletResponse.addHeader`
+  - [x] `./mvnw verify` → 76 tests, 0 failures, 0 Checkstyle violations, BUILD SUCCESS
+  - [x] Notes Q25-Q30
+  - [x] Break-it: forged cross-site POSTs A-D → 403, real frontend → 200 (learner, curl; card
+        refresh-rotation 5b drill 3); forged access tokens (authn-jwt 5b)
+  - [x] Cards complete: authn-jwt (2-7), password-hashing (2-4, 6-7, drill 2), refresh-rotation
+        (+ drills 3-4, 5c logout/CSRF); flow map §2, §4, §6b, new §6c, §7, §8 + changelog
+  - [x] Quiz answered by the learner: Q1, Q2 partial, Q3 not yet → review queue (notes Q31)
+  - [ ] Commit, push, PR (learner)
 
 ### Next, in order
 

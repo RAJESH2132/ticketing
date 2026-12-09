@@ -129,6 +129,43 @@ docker compose exec postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB" -
    One family, the first token used, both revoked, only hashes stored. The thief is out, and the
    victim must log in again (the price of not knowing who is who). Cookie files deleted afterwards.
 
+3. **Forged cross-site POSTs against the cookie endpoints** (2026-12-09, 1d, `local` profile, curl).
+   Login now sets two cookies:
+   ```
+   Set-Cookie: XSRF-TOKEN=<uuid>; Path=/
+   Set-Cookie: rt=<43 chars>; Path=/api/v1/auth; Max-Age=604800; Expires=...; HttpOnly; SameSite=Strict
+   ```
+   Then (token values removed):
+   ```
+   A forged form:      403     cookies only, Origin evil          → OriginCheckFilter
+   B wrong origin:     403     correct CSRF pair, Origin evil     → OriginCheckFilter
+   C no csrf header:   403     our Origin, no X-XSRF-TOKEN        → CsrfFilter
+   D forged logout:    403     logout, Origin evil                → OriginCheckFilter
+   E real frontend:    200     our Origin + matching header       → passes both
+   ```
+   E succeeding with the same `rt` proves A-D were stopped before the controller (the token was
+   not used up). Each layer is enough on its own for these cases: B shows the Origin check stops a
+   request that has a valid CSRF pair; C shows the CSRF check stops one with a valid Origin.
+
+4. **Set-Cookie overwritten** (2026-12-09, found by `CsrfProtectionIntegrationTest`): login answered
+   with only `rt`; the `XSRF-TOKEN` cookie written earlier by Spring Security was gone. Cause: in
+   Spring Framework 7 the `ResponseEntity` headers are written through an adapter backed by the
+   servlet response, so `.header(SET_COOKIE, ...)` replaced the existing `Set-Cookie`. Fix: add our
+   cookie with `HttpServletResponse.addHeader(SET_COOKIE, ...)`. Lesson: when several components set
+   cookies, add, never set.
+
+### 5c. Logout and CSRF (1d)
+
+- `POST /api/v1/auth/logout`: `revokeFamilyOf(raw)` (row lock, so `@Transactional`), then
+  `Set-Cookie: rt=; Max-Age=0` with the SAME name and path (otherwise the browser keeps the old
+  one). Always 204, also without or with an unknown cookie. `LogoutIntegrationTest` 5/5.
+- CSRF only where a cookie authenticates: `csrf.spa()` (cookie `XSRF-TOKEN`, not HttpOnly; header
+  `X-XSRF-TOKEN`) + `requireCsrfProtectionMatcher(POST /refresh, POST /logout)`. Spring creates the
+  token lazily, so login calls `csrfToken.getToken()` to send the cookie.
+- `OriginCheckFilter` before `CsrfFilter` on the same two endpoints; allowed origins from
+  `ticketing.security.cors-allowed-origins`; a missing Origin → 403 (strict, decided 2026-12-09).
+  `CsrfProtectionIntegrationTest` 8/8.
+
 ## 6. Trade-offs
 
 | Option | Cost |
@@ -163,5 +200,8 @@ family and everyone involved has to log in again.
    transaction, because the outermost proxy decides; `REQUIRES_NEW` would deadlock on our own lock.
 4. **Trade-off:** strict reuse detection logs the real user out too, and two simultaneous tabs can
    trigger it; a grace window is friendlier but gives a racing thief a chance.
-5. **At scale:** clean up expired rows, alert on reuse, keep the refresh path on the primary DB,
-   and add CSRF + Origin checks on the cookie endpoints (next part, 1d).
+5. **CSRF:** a cookie is sent automatically, so `/refresh` and `/logout` also need a double-submit
+   token (`XSRF-TOKEN` cookie echoed in `X-XSRF-TOKEN`) and an Origin check; Bearer endpoints
+   don't, because no other site can make the browser add an `Authorization` header.
+6. **At scale:** a ShedLock-guarded job deletes rows a week past expiry (P2-T4), alert on reuse,
+   keep the refresh path on the primary DB.

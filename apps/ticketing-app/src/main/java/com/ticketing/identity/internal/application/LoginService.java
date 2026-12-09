@@ -50,6 +50,10 @@ public class LoginService {
     return new IssuedTokens(access, refresh);
   }
 
+  public void logout(String rawRefreshToken) {
+    refreshTokens.revokeFamilyOf(rawRefreshToken);
+  }
+
   /** NOT @Transactional on purpose: we'll see why when the tests fail. */
   public IssuedTokens refresh(String rawRefreshToken, String ip, String userAgent) {
     RefreshTokenService.Rotation rotation = refreshTokens.rotate(rawRefreshToken, ip, userAgent);

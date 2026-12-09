@@ -82,6 +82,13 @@ public class RefreshTokenService {
     return new Rotation(current.getUserId(), newRaw);
   }
 
+  @Transactional
+  public void revokeFamilyOf(String rawToken) {
+    tokens
+        .findByTokenHash(sha256Hex(rawToken))
+        .ifPresent(token -> tokens.revokeFamily(token.getFamilyId(), Instant.now(clock)));
+  }
+
   private String newRawToken() {
     byte[] bytes = new byte[TOKEN_BYTES];
     random.nextBytes(bytes);

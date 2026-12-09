@@ -77,6 +77,32 @@ public abstract class PostgresIntegrationTest {
     return http.send(request, HttpResponse.BodyHandlers.ofString());
   }
 
+  /** POST with no body and any headers, given as name/value pairs: ("Origin", "http://..."). */
+  protected HttpResponse<String> postWithHeaders(String path, String... nameValuePairs)
+      throws IOException, InterruptedException {
+    HttpRequest request =
+        request(path).headers(nameValuePairs).POST(HttpRequest.BodyPublishers.noBody()).build();
+    return http.send(request, HttpResponse.BodyHandlers.ofString());
+  }
+
+  /** Our frontend's origin (ticketing.security.cors-allowed-origins). */
+  protected static final String FRONTEND_ORIGIN = "http://localhost:5173";
+
+  /** Any value works for double-submit as long as cookie and header carry the same one. */
+  protected static final String CSRF_TOKEN = "test-csrf-token";
+
+  /**
+   * A cookie-endpoint call exactly as our frontend makes it (step 1d): refresh cookie, CSRF cookie
+   * + matching X-XSRF-TOKEN header, and our Origin. Pass null to send no refresh cookie.
+   */
+  protected HttpResponse<String> postFromFrontend(String path, String refreshToken)
+      throws IOException, InterruptedException {
+    String cookies =
+        (refreshToken == null ? "" : "rt=" + refreshToken + "; ") + "XSRF-TOKEN=" + CSRF_TOKEN;
+    return postWithHeaders(
+        path, "Cookie", cookies, "X-XSRF-TOKEN", CSRF_TOKEN, "Origin", FRONTEND_ORIGIN);
+  }
+
   /** The full Set-Cookie header for one cookie name (value plus attributes), or fails. */
   protected static String setCookieHeader(HttpResponse<String> response, String name) {
     return response.headers().allValues("Set-Cookie").stream()

@@ -1268,3 +1268,201 @@ public class RefreshTokenService {
   one family, the first token used, both revoked, only hashes. Evidence in the card, section 5b.
 - Shell lesson: in bash `<user>` means "read input from a file named user"; placeholders in
   angle brackets must be replaced before running.
+
+## Q25. Check questions (1d): why double-submit works; why logout can't kill the access token
+
+1. **Learner:** "It cannot send the bearer token in a header and it cannot read cookies."
+   **Correct core:** `evil.com` can make the browser *send* our cookies, but the same-origin
+   policy stops it from *reading* them. To pass, it must copy the `XSRF-TOKEN` value into the
+   `X-XSRF-TOKEN` header, and it never learns that value. It also can't add custom headers to a
+   cross-site request without a CORS preflight, which we don't allow. (The Bearer token is not
+   part of this check; that is why Bearer endpoints need no CSRF protection at all.)
+2. **Learner:** "It expires in 15 min and can't be refreshed because the rt is revoked. For instant
+   logout, deny-list the access token in a cache." **Correct.** Detail: store the `jti` in Redis
+   with TTL = the token's remaining lifetime; every request checks it. Cost: the API is no longer
+   fully stateless (one Redis lookup per call).
+
+**Decision (2026-12-09):** a missing `Origin` on `/refresh` or `/logout` → 403 (strict). Browsers
+always send it on POST; mobile gets a body-token path in Phase 6.
+
+## Q26. A new row every 15 minutes: is that OK?
+
+**Learner:** "Every 15 minutes we use the refresh token and add a new row. Is that OK?" (2026-12-09)
+
+- Refreshes happen only while the app is open and needs a new access token (page load, or the 15
+  minutes run out during use). A closed tab makes none.
+- Size: ~32 rows per user per 8 active hours; 10,000 daily users ≈ 320,000 rows/day ≈ 2.2 million
+  rows over the 7-day lifetime. Small for Postgres: both lookups are indexed (UNIQUE `token_hash`,
+  index on `family_id`) and stay around a millisecond. Each refresh = 1 INSERT + 1 UPDATE.
+- **Missing piece:** nothing deletes old rows yet, so the table would grow forever. Fix: a nightly
+  job `DELETE FROM refresh_tokens WHERE expires_at < now() - interval '7 days'` (the extra week
+  keeps evidence for investigations). With several app instances only one may run it →
+  ShedLock, planned in **P2-T4**; the cleanup job goes there.
+- Alternative: one row per family, overwrite the hash. Far fewer rows, but no chain history and
+  reuse detection needs extra "previous hash" columns. One row per token is simpler (ADR-005).
+- Interview line: "Rotation creates one row per refresh; fine for Postgres with indexed lookups,
+  and a ShedLock-guarded nightly job deletes rows a week past expiry."
+
+## Q27. Why `OriginCheckFilter` has no `@Component`; where the new YAML fields are used; the records
+
+**Learner:** "Why does this new filter have a private class and no @Component, how and where are
+the new YAML fields used, and the record thing we added?" (2026-12-09)
+
+### Package-private, not private
+No modifier = package-private: only classes in `com.ticketing.config` can use it. Only
+`SecurityConfig` creates it, so keep it hidden (`public` = everyone, `private` = the class itself).
+
+### Two filter chains
+```
+HTTP request
+  ① SERVLET filter chain (Tomcat): every @Component filter is registered here automatically
+       RequestIdFilter  @Component @Order(HIGHEST_PRECEDENCE) → first, for EVERY request
+       Spring Security FilterChainProxy (one servlet filter containing ②)
+          ② SECURITY filter chain (from SecurityConfig, fixed order)
+               OriginCheckFilter  ← addFilterBefore(..., CsrfFilter.class)
+               CsrfFilter → BearerTokenAuthenticationFilter → AuthorizationFilter
+  Controller
+```
+- `RequestIdFilter` must run for all traffic, first → global servlet filter (`@Component`).
+- `OriginCheckFilter` must run inside security, right before `CsrfFilter` → only
+  `http.addFilterBefore(new OriginCheckFilter(...), CsrfFilter.class)` can put it there.
+- With `@Component` it would ALSO be registered in ①, run before security, mark the request as
+  "already filtered" (`OncePerRequestFilter`), and the copy in ② would be skipped. Spring couldn't
+  even build it: its constructor needs a `RequestMatcher` and a `List`, which are not beans.
+- Rule: security filter → `new` + `addFilterBefore/After`; filter for all traffic → `@Component`.
+
+### YAML → record → constructor
+`application.yml` (+ profile overrides) → Spring Boot binds `ticketing.security.*` to the
+`SecurityProperties` record at startup (`refresh-token-ttl` → `refreshTokenTtl`) → `@Validated`
+stops startup on bad values → the bean is passed to every constructor or `@Bean` method asking.
+
+| YAML key | Component | Used in | For |
+| --- | --- | --- | --- |
+| `refresh-token-ttl: 7d` | `refreshTokenTtl()` | `RefreshTokenService` (issue, rotate); `LoginController.withRefreshCookie` | `expires_at`; cookie `Max-Age` |
+| `refresh-cookie.name` | `refreshCookie().name()` | `LoginController.refreshCookie(...)`; `refresh`/`logout` (`WebUtils.getCookie`) | set and read the cookie |
+| `refresh-cookie.same-site` | `refreshCookie().sameSite()` | `LoginController.refreshCookie(...)` | `SameSite=Strict` |
+| `refresh-cookie.secure` (prod `true`) | `refreshCookie().secure()` | `LoginController.refreshCookie(...)` | `Secure` in prod |
+| `cors-allowed-origins` | `corsAllowedOrigins()` | `SecurityConfig` → `OriginCheckFilter`; later CORS (P2-T5) | allowed `Origin` values |
+
+Config, not constants: the values change per environment with the same jar (SPEC 4.1).
+YAML trap seen: `cors-allowed-origins` indented 2 spaces landed under `ticketing:` instead of
+`ticketing.security:`; indentation is the structure.
+
+### The records
+- `SecurityProperties` header = one component per YAML key; Java generates `security.x()` getters.
+- `RefreshCookie` nested: `refresh-cookie:` holds 3 values (Q21); `@Valid` checks inside it.
+- `List<String> corsAllowedOrigins`: YAML `- item` lines bind to a `List`; `@NotEmpty` = at least one.
+- `IssuedTokens`, `Rotation`: a method returns one thing, so two values go in a small record.
+
+## Q28. `OriginCheckFilter` close up: `final`, no `@Component`, how the YAML value arrives, how matching works
+
+**Learner:** "Why is OriginCheckFilter final, why not @Component, how are the YAML values used and
+how is it matched?" (2026-12-09)
+
+- **`final`**: no class can extend it. It is a security check; a subclass could override
+  `doFilterInternal` and weaken it. Not a bean, so Spring needs no proxy subclass either.
+- **No `@Component`**: we create it with OUR values (`new OriginCheckFilter(matcher, origins)`;
+  Spring wouldn't know what to pass) and it must sit at one exact spot inside Spring Security
+  (`addFilterBefore(..., CsrfFilter.class)`). `@Component` would also register it as a general
+  servlet filter outside security (see Q27). `RequestIdFilter` is the opposite case.
+- **YAML → filter, once at startup**: `cors-allowed-origins` → `SecurityProperties.corsAllowedOrigins()`
+  → passed into `SecurityConfig.securityFilterChain(http, security)` → `new OriginCheckFilter(...)`
+  → stored in fields `protectedRequests` (which requests) and `allowedOrigins` (which origins).
+  `Set.copyOf` = fast "is X in here?" and unchangeable at runtime.
+- **Matching, two questions per request**:
+  1. `protectedRequests.matches(request)`: `OrRequestMatcher` of two `PathPatternRequestMatcher`s,
+     method + path. POST /refresh ✓, POST /logout ✓, POST /login ✗, GET /refresh ✗, GET /users/me ✗.
+  2. `allowedOrigins.contains(origin)`: exact text. `http://localhost:5173` ✓;
+     `https://evil.example` ✗; `http://localhost:5174` ✗ (port is part of the origin); missing ✗.
+  No → `sendError(403)` + `return` (later filters and the controller never run). Otherwise
+  `chain.doFilter(...)` → `CsrfFilter` → ... → controller.
+- Proof: `should_return403AndNotRotate_when_originIsForeign` (after the 403 the same token still
+  refreshes, so the controller never ran).
+
+## Q29. `RequestIdFilter` vs `OriginCheckFilter` in plain words (the restaurant picture)
+
+**Learner:** "What is the difference between the Origin filter and the RequestId filter? One has
+@Component and the other doesn't." Understood with this picture (2026-12-09).
+
+| | `RequestIdFilter` | `OriginCheckFilter` |
+| --- | --- | --- |
+| Who creates the object? | **Spring** (it sees `@Component`) | **We do**: `new OriginCheckFilter(...)` in `SecurityConfig` |
+| Who decides where it runs? | Spring: a filter component runs for every request | **We do**: `addFilterBefore(..., CsrfFilter.class)` |
+| Needs values to be built? | No (empty constructor) | Yes: a matcher + the origin list |
+| Which requests? | **All** | Only POST `/refresh` and `/logout` |
+
+- `RequestIdFilter` = the **doorman** at the front door: greets every guest, needs no
+  instructions, so Spring can hire him by itself (`@Component`).
+- `OriginCheckFilter` = the **guard of one VIP room**: needs instructions (which rooms, who may
+  enter) and must stand at one exact spot (right before the next guard, `CsrfFilter`). So we hire
+  him ourselves, hand him the instructions and place him there.
+- `@Component` on the VIP guard would make Spring hire a second copy and post it at the front
+  door, without instructions (it can't fill the constructor) and in the wrong place.
+
+## Q30. Records and YAML by example: who fills the box, who reads it
+
+**Learner:** "How are the records being used? Explain with an example." Clear with this (2026-12-09).
+
+**A record is a box with labelled slots**, filled once when created, then only read.
+`record IssuedTokens(String accessToken, String refreshToken) {}` makes Java write the private
+final fields, the constructor, and the getters `accessToken()` / `refreshToken()` (+ equals,
+hashCode, toString). A getter calculates nothing: it gives back what was put in.
+
+**A box WE fill** (`IssuedTokens`):
+```java
+// LoginService.login: fill
+return new IssuedTokens(access, refresh);
+// LoginController: read
+tokens.refreshToken()  // → into the rt cookie
+tokens.accessToken()   // → into the JSON body
+```
+Why a box: `login` must return two values; a method returns one thing.
+
+**A box SPRING fills from YAML** (`SecurityProperties`). At startup Spring Boot reads
+`ticketing.security.*` and, once, does exactly this for us:
+```java
+new SecurityProperties(
+    "http://localhost:8080", "ticketing-api",
+    Duration.ofMinutes(15), Duration.ofDays(7),
+    new SecurityProperties.RefreshCookie("rt", "Strict", false),
+    List.of("http://localhost:5173"));
+```
+Keys match slots by name (`cors-allowed-origins` → `corsAllowedOrigins`). Spring keeps this one
+box and passes it to every constructor or `@Bean` method that asks for a `SecurityProperties`.
+
+**Reading it**: `security.corsAllowedOrigins()` does NOT read the YAML file; the file was read once
+at startup. It just returns the slot, like `tokens.refreshToken()`. Same for
+`security.refreshTokenTtl()` (7 days), `security.refreshCookie().name()` ("rt", a box inside a box),
+`security.refreshCookie().secure()` (true in prod via `application-prod.yml`). Changing the YAML
+needs a restart.
+
+| Record | Who fills it | When | Who reads it |
+| --- | --- | --- | --- |
+| `IssuedTokens` | we, `LoginService.login` / `refresh` | every login/refresh | `LoginController` |
+| `Rotation` | we, `RefreshTokenService.rotate` | every refresh | `LoginService.refresh` |
+| `SecurityProperties` (+ `RefreshCookie`) | Spring Boot, from YAML | once, at startup | `SecurityConfig`, `LoginController`, `RefreshTokenService`, `TokenService`, `JwtKeyConfig` |
+
+## Q31. P1-T1 quiz (2026-12-09): answers, feedback and model answers
+
+1. **Learner:** "The rt token family is removed and you both get logged out because the thief got
+   the rt." **Partial.** Rows are not removed but **revoked** (`revoked_at` set, kept as
+   evidence); the reason is missing: the server can't tell who is the thief.
+   **Model:** after my refresh my old token has `replaced_by` set. The thief sends it → a used token
+   came back → a copy exists. The server can't tell who is who (the thief may even hold the newest
+   token), so it revokes the whole family; thief 401, my next refresh 401, I log in again.
+2. **Learner:** "Because of the exception that issue occurred; we told it to ignore that
+   exception." **Partial.** The exception is not ignored (it still becomes the 401); only the
+   transaction's reaction changes. Missing: why `LoginService.refresh` has no `@Transactional`.
+   **Model:** RuntimeException → rollback → the `revokeFamily` UPDATE undone.
+   `@Transactional(noRollbackFor = InvalidRefreshTokenException.class)` = commit anyway for this
+   exception. If the caller were transactional, `rotate` would join it and the OUTER transaction
+   (default rules) would roll back: the outermost transaction decides.
+3. **Learner:** "Logout and refresh have that protection so that the attacker doesn't get the rt."
+   **Not yet: reversed.** The attacker never gets the `rt` (HttpOnly; other sites can't read our
+   cookies). The danger is making YOUR browser USE it: cookies are attached automatically.
+   **Model:** `/refresh`, `/logout` are authenticated by a cookie, so a cross-site page can trigger
+   them in your name. `/users/me` uses `Authorization: Bearer`, which no other site can make the
+   browser add → nothing to forge. Layers: `OriginCheckFilter` (stopped drill B: valid CSRF pair,
+   evil Origin) and `CsrfFilter` double-submit (stopped drill C: our Origin, no header).
+
+All three → `docs/review-queue.md`.

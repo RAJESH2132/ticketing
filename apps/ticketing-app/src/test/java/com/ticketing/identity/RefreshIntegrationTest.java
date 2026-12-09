@@ -54,8 +54,9 @@ class RefreshIntegrationTest extends PostgresIntegrationTest {
     return response;
   }
 
+  /** Since 1d a refresh needs CSRF + Origin too, so it goes through the frontend helper. */
   private HttpResponse<String> refresh(String refreshToken) throws Exception {
-    return postWithCookie(REFRESH, COOKIE + "=" + refreshToken);
+    return postFromFrontend(REFRESH, refreshToken);
   }
 
   private static String sha256Hex(String value) throws Exception {
@@ -104,7 +105,7 @@ class RefreshIntegrationTest extends PostgresIntegrationTest {
 
   @Test
   void should_return401_when_noRefreshCookieIsSent() throws Exception {
-    HttpResponse<String> response = postWithCookie(REFRESH, "other=1");
+    HttpResponse<String> response = postFromFrontend(REFRESH, null);
 
     assertThat(response.statusCode()).isEqualTo(401);
   }

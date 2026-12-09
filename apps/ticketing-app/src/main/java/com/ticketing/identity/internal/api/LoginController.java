@@ -5,10 +5,13 @@ import com.ticketing.identity.internal.application.InvalidRefreshTokenException;
 import com.ticketing.identity.internal.application.LoginService;
 import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
+import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import java.time.Duration;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
+import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.PostMapping;
 import org.springframework.web.bind.annotation.RequestBody;
 import org.springframework.web.bind.annotation.RequestMapping;
@@ -32,40 +35,61 @@ class LoginController {
 
   @PostMapping("/login")
   ResponseEntity<LoginResponse> login(
-      @Valid @RequestBody LoginRequest request, HttpServletRequest http) {
+      @Valid @RequestBody LoginRequest request,
+      HttpServletRequest http,
+      CsrfToken csrfToken,
+      HttpServletResponse response) {
+    csrfToken.getToken(); // loads the lazy token → Spring writes the XSRF-TOKEN cookie
     LoginService.IssuedTokens tokens =
         loginService.login(
             request.email(), request.password(), http.getRemoteAddr(), userAgent(http));
-    return withRefreshCookie(tokens);
+    return withRefreshCookie(tokens, response);
   }
 
   @PostMapping("/refresh")
-  ResponseEntity<LoginResponse> refresh(HttpServletRequest http) {
+  ResponseEntity<LoginResponse> refresh(HttpServletRequest http, HttpServletResponse response) {
     Cookie cookie = WebUtils.getCookie(http, security.refreshCookie().name());
     if (cookie == null) {
       throw new InvalidRefreshTokenException();
     }
     LoginService.IssuedTokens tokens =
         loginService.refresh(cookie.getValue(), http.getRemoteAddr(), userAgent(http));
-    return withRefreshCookie(tokens);
+    return withRefreshCookie(tokens, response);
+  }
+
+  @PostMapping("/logout")
+  ResponseEntity<Void> logout(HttpServletRequest http, HttpServletResponse response) {
+    Cookie cookie = WebUtils.getCookie(http, security.refreshCookie().name());
+    if (cookie != null) {
+      loginService.logout(cookie.getValue());
+    }
+    response.addHeader(HttpHeaders.SET_COOKIE, refreshCookie("", Duration.ZERO).toString());
+    return ResponseEntity.noContent().build();
   }
 
   /** 200 + Set-Cookie with the new refresh token + the access token in the body. */
-  private ResponseEntity<LoginResponse> withRefreshCookie(LoginService.IssuedTokens tokens) {
-    SecurityProperties.RefreshCookie settings = security.refreshCookie();
-    ResponseCookie cookie =
-        ResponseCookie.from(settings.name(), tokens.refreshToken())
-            .httpOnly(true) // JavaScript can't read it (XSS can't steal it)
-            .secure(settings.secure()) // HTTPS only outside local
-            .sameSite(settings.sameSite()) // not sent on cross-site requests
-            .path(COOKIE_PATH) // sent only to the auth endpoints
-            .maxAge(security.refreshTokenTtl()) // lives as long as the refresh token
-            .build();
+  private ResponseEntity<LoginResponse> withRefreshCookie(
+      LoginService.IssuedTokens tokens, HttpServletResponse response) {
+    ResponseCookie cookie = refreshCookie(tokens.refreshToken(), security.refreshTokenTtl());
+    response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString()); // ADD, never replace
     return ResponseEntity.ok()
-        .header(HttpHeaders.SET_COOKIE, cookie.toString())
         .body(
             new LoginResponse(
                 tokens.accessToken(), "Bearer", security.accessTokenTtl().toSeconds()));
+  }
+
+  /**
+   * Same name, path and flags every time: the browser only replaces/deletes a cookie that matches.
+   */
+  private ResponseCookie refreshCookie(String value, Duration maxAge) {
+    SecurityProperties.RefreshCookie settings = security.refreshCookie();
+    return ResponseCookie.from(settings.name(), value)
+        .httpOnly(true)
+        .secure(settings.secure())
+        .sameSite(settings.sameSite())
+        .path(COOKIE_PATH)
+        .maxAge(maxAge)
+        .build();
   }
 
   /** Browsers can send user agents longer than the column; cut instead of failing with 500. */

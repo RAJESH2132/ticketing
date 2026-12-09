@@ -26,6 +26,8 @@ ticketing:
       name: rt
       same-site: Strict
       secure: false
+    cors-allowed-origins:
+      - http://localhost:5173
 
 management:
   endpoints:
