@@ -19,3 +19,10 @@ Questions to re-answer from memory later. Remove an item once you answer it well
 | 2026-12-06 | CI | Why pin action versions and verify tool checksums? Name the supply-chain risk | P0-T4 quiz Q2 partial (notes p0-t4 Q5) |
 | 2026-12-06 | CI | Main goes red with no new push: name 3 causes (incl. merge skew) | P0-T4 quiz Q3 partial (notes p0-t4 Q5) |
 | 2026-12-06 | Architecture | Why does seat inventory live in booking, not catalog? (the transaction reason) | P0-T5 check question 2 partial (notes p0-t5 Q2) |
+| 2026-12-06 | Auth | Why must access tokens be short-lived? (what can't you do with a JWT?) | P1-T1 check question 1 partial (notes p1-t1 Q1) |
+| 2026-12-06 | Auth | Passwords: slow salted hash; refresh tokens: fast SHA-256. Why the difference? | P1-T1 check question 2 partial (notes p1-t1 Q2) |
+| 2026-12-07 | Auth | Why must "wrong password" and "unknown email" give the same response AND the same timing? | P1-T1 1b check question 2 partial (notes p1-t1 Q14) |
+| 2026-12-07 | Auth | Reuse of a rotated refresh token: why revoke the WHOLE family, not just reject the request? (who holds the newest token?) | P1-T1 1c check question 2 partial (notes p1-t1 Q17) |
+| 2026-12-09 | Auth | Stolen refresh token replayed after you refreshed: what happens to the rows (revoked, not deleted) and WHY are you logged out too? | P1-T1 quiz Q1 partial (notes p1-t1 Q31) |
+| 2026-12-09 | Auth | The revoke was lost: rollback on RuntimeException, `noRollbackFor`, and why the caller must NOT be @Transactional (outermost decides) | P1-T1 quiz Q2 partial (notes p1-t1 Q31) |
+| 2026-12-09 | Auth | CSRF: the attacker never READS the cookie, it makes your browser USE it. Why is Bearer exempt? Origin check vs double-submit: one attack each stops alone | P1-T1 quiz Q3 not yet (notes p1-t1 Q31) |

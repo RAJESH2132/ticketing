@@ -3,6 +3,7 @@ package com.ticketing;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
+import com.ticketing.support.TestRsaKeys;
 import java.io.IOException;
 import java.net.URI;
 import java.net.http.HttpClient;
@@ -12,6 +13,7 @@ import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.ZoneOffset;
+import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -28,6 +30,8 @@ import org.springframework.boot.test.system.OutputCaptureExtension;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.context.ConfigurableApplicationContext;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 import org.testcontainers.postgresql.PostgreSQLContainer;
@@ -51,6 +55,13 @@ class ProdProfileTest {
   @Container @ServiceConnection
   static PostgreSQLContainer postgres = new PostgreSQLContainer("postgres:18.7-alpine");
 
+  /** Dummy JWT keys as PEM text, the way prod receives them from the environment. */
+  @DynamicPropertySource
+  static void jwtKeys(DynamicPropertyRegistry registry) {
+    registry.add("JWT_PRIVATE_KEY", () -> TestRsaKeys.PRIVATE_PEM);
+    registry.add("JWT_PUBLIC_KEY", () -> TestRsaKeys.PUBLIC_PEM);
+  }
+
   private final HttpClient http = HttpClient.newHttpClient();
 
   @Value("${local.server.port}")
@@ -70,6 +81,10 @@ class ProdProfileTest {
     assertThat(response.body()).contains("\"status\":\"UP\"").doesNotContain("components", "db");
   }
 
+  /**
+   * Two locks: Spring Security answers 401 (no token), and even with a token the endpoint is not
+   * exposed (404). Either way a stranger gets nothing.
+   */
   @ParameterizedTest
   @ValueSource(
       strings = {
@@ -78,11 +93,16 @@ class ProdProfileTest {
         "/actuator/beans",
         "/actuator/mappings",
         "/actuator/heapdump",
-        "/actuator/flyway",
-        "/swagger-ui.html",
-        "/v3/api-docs"
+        "/actuator/flyway"
       })
-  void should_return404_when_sensitiveActuatorEndpointIsCalledInProd(String path) throws Exception {
+  void should_notExposeSensitiveActuatorEndpoint_when_calledInProd(String path) throws Exception {
+    assertThat(get(path).statusCode()).isIn(401, 404);
+  }
+
+  /** Swagger paths are permitted by security, so this proves springdoc itself is off in prod. */
+  @ParameterizedTest
+  @ValueSource(strings = {"/swagger-ui.html", "/v3/api-docs"})
+  void should_return404_when_swaggerIsCalledInProd(String path) throws Exception {
     assertThat(get(path).statusCode()).isEqualTo(404);
   }
 
@@ -106,11 +126,23 @@ class ProdProfileTest {
     try (ConfigurableApplicationContext prodApp =
         new SpringApplicationBuilder(TicketingApplication.class)
             .profiles("prod")
-            .web(WebApplicationType.NONE)
+            // a real web app like prod (Spring Security's HttpSecurity exists only in web apps),
+            // on a random free port so it never clashes with the main test app
+            .web(WebApplicationType.SERVLET)
             .properties(
-                "DB_URL=" + postgres.getJdbcUrl(),
-                "DB_USERNAME=" + postgres.getUsername(),
-                "DB_PASSWORD=" + postgres.getPassword())
+                Map.of(
+                    "server.port",
+                    "0",
+                    "DB_URL",
+                    postgres.getJdbcUrl(),
+                    "DB_USERNAME",
+                    postgres.getUsername(),
+                    "DB_PASSWORD",
+                    postgres.getPassword(),
+                    "JWT_PRIVATE_KEY",
+                    TestRsaKeys.PRIVATE_PEM,
+                    "JWT_PUBLIC_KEY",
+                    TestRsaKeys.PUBLIC_PEM))
             .run()) {
       MDC.put("requestId", "json-check-42");
       try {
@@ -131,13 +163,15 @@ class ProdProfileTest {
   }
 
   @Test
-  void should_failStartupNamingTheProperty_when_databaseUrlIsMissingInProd() {
+  void should_failStartupNamingEveryMissingSecret_when_secretsAreMissingInProd() {
     assertThatThrownBy(() ->
             new SpringApplicationBuilder(TicketingApplication.class)
                 .profiles("prod")
                 .web(WebApplicationType.NONE)
                 .run()
                 .close())
-        .hasStackTraceContaining("DB_URL");
+        .hasStackTraceContaining("DB_URL")
+        .hasStackTraceContaining("JWT_PRIVATE_KEY")
+        .hasStackTraceContaining("JWT_PUBLIC_KEY");
   }
 }

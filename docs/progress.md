@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 0 COMPLETE 2026-12-06 (gate passed); P0-T5 PR pending; Phase 1 next
+## Current: Phase 1, P1-T1 Local authentication: 1a, 1b done; 1c built and green (commit next); then 1d
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -131,10 +131,61 @@ test must own the context it asserts on; CI reports but only blocks once a rule 
 Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers given by Claude).
 
 
+### P1-T1 Local authentication (started 2026-12-06, branch `phase1/local-auth`, not pushed yet)
+
+- [x] Explain + 2 check questions (both partial → review queue)
+- [x] 1a register: V2 users (citext), `User` entity, `UserRepository`, `RegistrationService`,
+      `RegisterController` + record DTOs, `ApiException` + `GlobalExceptionHandler` (all learner-written)
+- [x] Found: case-sensitive duplicate check (citext vs text param); constraint caught it → 409 fix
+- [x] Drill: bcrypt cost measured (cost 12 = 232 ms) → `BCRYPT_STRENGTH = 12`; commits 4847661, 875d30a
+- [x] 1b (2026-12-07): SecurityConfig (stateless, deny by default), JwtKeyConfig (RSA key,
+      JwtEncoder/JwtDecoder with iss + aud validators), SecurityProperties, TokenService,
+      LoginService (dummy-hash timing), login, `/users/me`, prod keys from env, JWKS endpoint.
+      `./mvnw verify` → 48 tests, 0 failures, BUILD SUCCESS. Notes Q15, Q16. Commit 5d65a0e.
+      Flow map: `docs/notes/p1-t1-auth-flow.md` (update after every part).
+- [ ] 1c refresh rotation (in progress, 2026-12-07, not committed):
+  - [x] Explain + 2 check questions (Q2 partial → review queue; notes Q17)
+  - [x] Decision: strict concurrent refresh (option A) → ADR-005
+  - [x] Card `refresh-rotation.md` section 1
+  - [x] Tests first: `RefreshIntegrationTest` (9 tests), red as expected; Flyway test expects 1-3
+  - [x] D1 data: `V3__refresh_tokens.sql`, `RefreshToken`, `RefreshTokenRepository` (notes Q18, Q19)
+  - [x] D2 (2026-12-08) `RefreshTokenService` (random token, SHA-256, rotate, reuse → revokeFamily),
+        `InvalidRefreshTokenException`, `refreshTokenTtl` (7d, min 1h). Compiles. The
+        @Transactional rollback trap is left in on purpose; D3 tests expose it
+  - [x] D3 (2026-12-08) `refresh-cookie` settings (nested record, prod `secure: true`),
+        `LoginService` returns `IssuedTokens` + non-transactional `refresh`, `LoginController`
+        sets the cookie and serves `POST /auth/refresh`, SecurityConfig permitAll for refresh
+  - [x] Break-it 1: rollback trap (2 tests red: expected 401, was 200) → `noRollbackFor` → 9/9 green
+  - [x] Break-it 2: stolen refresh token replayed by hand with curl (200 / 401 / 401, DB shows
+        the family revoked); evidence in the card
+  - [x] `./mvnw verify` → 57 tests, 0 failures, 0 Checkstyle violations, BUILD SUCCESS
+  - [x] Card `refresh-rotation.md` sections 2-7; flow map §6b + changelog; notes Q20-Q24
+  - [ ] D3 check questions (HttpOnly cookie vs JSON body; why `Path=/api/v1/auth`) → learner
+  - [x] Commit 5aebaee (learner)
+- [ ] 1d (started 2026-12-09) logout, CSRF + Origin check, attack tests; quiz; PR
+  - [x] Explain + 2 check questions (both correct; notes Q25); decision: missing Origin → 403
+  - [x] Tests first: `LogoutIntegrationTest` (5), `CsrfProtectionIntegrationTest` (8),
+        `ForgedAccessTokenIntegrationTest` (6); `RefreshIntegrationTest` now calls refresh with
+        CSRF + Origin (`postFromFrontend` helper). Red as expected: Csrf 7/8 fail, Logout 4/5
+        fail; Forged 6/6 and Refresh 9/9 green (1b/1c defences already hold)
+  - Carry-over to P2-T4: nightly ShedLock job deleting refresh_tokens a week past expiry (notes Q26)
+  - [x] Build: logout (`revokeFamilyOf`, 204 + `Max-Age=0`), CSRF (`csrf.spa()` + matcher for
+        refresh/logout, token loaded at login), `OriginCheckFilter` + `cors-allowed-origins`
+  - [x] Found: `ResponseEntity.header(SET_COOKIE)` replaced the XSRF cookie (Spring 7 header
+        adapter) → cookies added with `HttpServletResponse.addHeader`
+  - [x] `./mvnw verify` → 76 tests, 0 failures, 0 Checkstyle violations, BUILD SUCCESS
+  - [x] Notes Q25-Q30
+  - [x] Break-it: forged cross-site POSTs A-D → 403, real frontend → 200 (learner, curl; card
+        refresh-rotation 5b drill 3); forged access tokens (authn-jwt 5b)
+  - [x] Cards complete: authn-jwt (2-7), password-hashing (2-4, 6-7, drill 2), refresh-rotation
+        (+ drills 3-4, 5c logout/CSRF); flow map §2, §4, §6b, new §6c, §7, §8 + changelog
+  - [x] Quiz answered by the learner: Q1, Q2 partial, Q3 not yet → review queue (notes Q31)
+  - [ ] Commit, push, PR (learner)
+
 ### Next, in order
 
-1. Commit P0-T5, PR #4 (required `build` check), squash merge.
-2. Phase 1: Monolith Core (P1-T1 onwards), only when the learner says so.
+1. (done) P0-T5 PR #4 squash-merged as 1f0d05e; merge was blocked while `build` ran (ruleset works).
+2. Phase 1: start P1-T1 Local authentication on branch `phase1/local-auth`, only when the learner says so.
 3. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
 
 ### Resume prompt

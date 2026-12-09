@@ -21,7 +21,8 @@ import org.springframework.util.StringUtils;
 @Profile("prod")
 class RequiredProdSecrets implements BeanFactoryPostProcessor, EnvironmentAware {
 
-  static final List<String> REQUIRED = List.of("DB_URL", "DB_USERNAME", "DB_PASSWORD");
+  static final List<String> REQUIRED =
+      List.of("DB_URL", "DB_USERNAME", "DB_PASSWORD", "JWT_PRIVATE_KEY", "JWT_PUBLIC_KEY");
 
   private Environment environment;
 
