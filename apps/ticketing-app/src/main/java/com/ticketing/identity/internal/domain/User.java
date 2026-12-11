@@ -43,6 +43,10 @@ public class User {
     return user;
   }
 
+  public static User registerSocial(String verifiedEmailOrNull, String displayName, Clock clock) {
+    return register(verifiedEmailOrNull, null, displayName, clock);
+  }
+
   public UUID getId() {
     return id;
   }

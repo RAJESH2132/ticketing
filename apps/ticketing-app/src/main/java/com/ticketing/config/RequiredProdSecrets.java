@@ -22,7 +22,16 @@ import org.springframework.util.StringUtils;
 class RequiredProdSecrets implements BeanFactoryPostProcessor, EnvironmentAware {
 
   static final List<String> REQUIRED =
-      List.of("DB_URL", "DB_USERNAME", "DB_PASSWORD", "JWT_PRIVATE_KEY", "JWT_PUBLIC_KEY");
+      List.of(
+          "DB_URL",
+          "DB_USERNAME",
+          "DB_PASSWORD",
+          "JWT_PRIVATE_KEY",
+          "JWT_PUBLIC_KEY",
+          "GOOGLE_CLIENT_ID",
+          "GOOGLE_CLIENT_SECRET",
+          "MICROSOFT_CLIENT_ID",
+          "MICROSOFT_CLIENT_SECRET");
 
   private Environment environment;
 

@@ -2,11 +2,14 @@ package com.ticketing.config;
 
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.HttpMethod;
 import org.springframework.security.config.Customizer;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.AuthenticationFailureHandler;
+import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
 import org.springframework.security.web.csrf.CsrfFilter;
 import org.springframework.security.web.servlet.util.matcher.PathPatternRequestMatcher;
 import org.springframework.security.web.util.matcher.OrRequestMatcher;
@@ -21,7 +24,30 @@ class SecurityConfig {
           PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/v1/auth/refresh"),
           PathPatternRequestMatcher.withDefaults().matcher(HttpMethod.POST, "/api/v1/auth/logout"));
 
+  /**
+   * Social login only (P1-T2, ADR-006): the OAuth2/OIDC dance needs a short server session for
+   * state, nonce and the PKCE verifier. Checked FIRST; everything else falls to the API chain.
+   */
   @Bean
+  @Order(1)
+  SecurityFilterChain socialLoginChain(
+      HttpSecurity http,
+      AuthenticationSuccessHandler socialLoginSuccessHandler,
+      AuthenticationFailureHandler socialLoginFailureHandler)
+      throws Exception {
+    http.securityMatcher("/oauth2/**", "/login/oauth2/**")
+        .sessionManagement(
+            session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
+        .authorizeHttpRequests(auth -> auth.anyRequest().permitAll())
+        .oauth2Login(oauth2 ->
+            oauth2
+                .successHandler(socialLoginSuccessHandler)
+                .failureHandler(socialLoginFailureHandler));
+    return http.build();
+  }
+
+  @Bean
+  @Order(2)
   SecurityFilterChain securityFilterChain(HttpSecurity http, SecurityProperties security)
       throws Exception {
     http.csrf(csrf -> csrf.spa().requireCsrfProtectionMatcher(COOKIE_ENDPOINTS_MATCHER))

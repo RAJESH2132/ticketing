@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 1, P1-T1 Local authentication: 1a, 1b done; 1c built and green (commit next); then 1d
+## Current: Phase 1, P1-T1 done (PR #5, 9e6fa73); next P1-T2 Google and Microsoft login
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -180,7 +180,42 @@ Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers give
   - [x] Cards complete: authn-jwt (2-7), password-hashing (2-4, 6-7, drill 2), refresh-rotation
         (+ drills 3-4, 5c logout/CSRF); flow map §2, §4, §6b, new §6c, §7, §8 + changelog
   - [x] Quiz answered by the learner: Q1, Q2 partial, Q3 not yet → review queue (notes Q31)
-  - [ ] Commit, push, PR (learner)
+  - [x] Commit, push, PR #5 squash-merged into main as 9e6fa73 (2026-12-10). **P1-T1 done.**
+
+### P1-T2 Google and Microsoft login (next, branch `phase1/social-login`)
+
+- [x] Explain + 2 check questions (both correct; notes Q1)
+- [x] Cards `oauth2-oidc-pkce.md`, `account-linking.md`: section 1
+- [x] Decisions (learner asked Claude to decide, documented in detail; notes Q2, Q3):
+      ADR-006 login state in a short-lived session on a separate `/oauth2/**` chain (SameSite=Lax);
+      ADR-007 identity = (provider, sub), link only on verified email, `users.email` nullable (V4)
+- [x] Learner explored mock-oauth2-server by hand (interactive login, code exchange, ID token,
+      one-time codes, PKCE enforced; notes Q5); compose: `JSON_CONFIG {"interactiveLogin": true}`
+- [x] 2a tests first: `SocialLoginIntegrationTest` (5), mock OIDC container in the test base,
+      `it` tests run with `mock-oidc`; `ProdProfileTest` dummy GOOGLE_/MICROSOFT_ secrets + fail-fast
+      names them; Flyway expects 1-4. Red: Social 5/5, Flyway 1/1; Login 8/8 still green
+- [x] Dependency `spring-boot-starter-oauth2-client` (Security 7.2: PKCE on by default,
+      `requireProofKey = true`)
+- [x] Notes Q6-Q12 (learner questions: the hand exploration as a story, code_verifier vs client
+      secret, what Google returns, NULL email, why two tables, different login methods)
+- [x] B1 `V4__user_identities.sql`: full text given in chat, typed in by the learner → Flyway test
+      green (migrations 1-4). Notes Q13 (provider / provider_subject)
+- [x] 2a build B1 V4 migration, B2 Provider + UserIdentity + repo + registerSocial, B3 config (mock-oidc/real-oidc yml, session cookie Lax + prod secure, SocialLogin redirects, 4 prod secrets): ProdProfileTest 13, ProfileGroupsTest 2, LoginIntegrationTest 8, Flyway 1 green (2026-12-10)
+- [x] B4 SocialLoginService (find-or-create + refresh token, one transaction): SocialLoginServiceIntegrationTest 3/3 green (2026-12-10)
+- [x] B5 5a RefreshCookies extracted from LoginController (one cookie maker for both logins; P1-T1 tests 30/30 green); 5b SocialLoginSuccessHandler (learner A-D, Claude filled E, F + 2 compile fixes), compiles (2026-12-11)
+- [x] B6 second filter chain `socialLoginChain` @Order(1) (`/oauth2/**`, `/login/oauth2/**`, IF_REQUIRED, oauth2Login + success/failure handlers), API chain @Order(2). SocialLoginIntegrationTest 5/5 green; full `mvnw verify` 84 tests, BUILD SUCCESS (2026-12-11). 2a DONE
+- [x] 2b linking rules (ADR-007): tests first `SocialAccountLinkingIntegrationTest` 6 (red 4, 2 guard tests green), learner wrote linkOrCreateUser + existingUserWithVerifiedEmail + displayNameFrom → 14/14 social tests green (2026-12-11)
+- [x] 2c part 1 failure paths: tests first `SocialLoginFailureIntegrationTest` 6 (3 red: failed attempt kept the session, 2 × LOCKED user logged in; 3 guards green: tampered state, replayed callback, cancel at provider). Learner: status check in SocialLoginService, SocialLoginFailureHandler (invalidate + redirect), success handler catch, SecurityConfig wiring → 17/17 green (2026-12-11)
+- [x] 2c part 2 Microsoft per-tenant issuer: tests first `MicrosoftIssuerValidatorTest` 10 (unit, no network); `MicrosoftIssuerValidator` + `IdTokenValidationConfig` (JwtDecoderFactory bean, adds shape+tid check only for microsoft without fixed issuer; blanks filled by Claude on request). Checkstyle MagicNumber in displayNameFrom (Claude 2b skeleton used literal 100) → constants. Full `mvnw verify` 106 tests BUILD SUCCESS (2026-12-11). 2c DONE
+- [x] 2d break-it: 1 provider down (1a browser fails, app fine; 1c app refuses to start: issuer discovery), 2 tampered state → error page, 3 stolen code via redirect_uri → refused in attacker browser (state) and same browser (token endpoint redirect_uri binding; PKCE probe), 4 takeover → separate user with NULL email, verified → link. Drills 1-2 learner, 3-4 Claude on request. Notes Q28 (2026-12-11)
+- [x] Cards `oauth2-oidc-pkce.md` and `account-linking.md` sections 2-7 complete (2026-12-11)
+- [x] Quiz (5 questions folding in the 10 open check questions): answered by Claude on request, notes Q29; all 5 added to review-queue (2026-12-11)
+- [ ] Close: `./mvnw verify`, commit, push, PR, squash merge (learner)
+- Decision 2026-12-10: GitHub login NOT now (learner: "leave GitHub for now"); design fits it later
+  (plain OAuth2, numeric id as subject, /user/emails for verification; notes Q14)
+- Note: SPEC "Accept" wants one manual login with real Google/Microsoft accounts (free app
+  registrations in Google Cloud and Microsoft Entra); local dev and tests use mock-oauth2-server.
+  Ask the learner when we get there.
 
 ### Next, in order
 

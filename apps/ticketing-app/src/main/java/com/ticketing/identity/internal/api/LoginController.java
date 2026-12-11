@@ -1,5 +1,7 @@
 package com.ticketing.identity.internal.api;
 
+import static com.ticketing.identity.internal.api.RefreshCookies.userAgent;
+
 import com.ticketing.config.SecurityProperties;
 import com.ticketing.identity.internal.application.InvalidRefreshTokenException;
 import com.ticketing.identity.internal.application.LoginService;
@@ -7,9 +9,6 @@ import jakarta.servlet.http.Cookie;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
-import java.time.Duration;
-import org.springframework.http.HttpHeaders;
-import org.springframework.http.ResponseCookie;
 import org.springframework.http.ResponseEntity;
 import org.springframework.security.web.csrf.CsrfToken;
 import org.springframework.web.bind.annotation.PostMapping;
@@ -22,15 +21,16 @@ import org.springframework.web.util.WebUtils;
 @RestController
 @RequestMapping("/api/v1/auth")
 class LoginController {
-  private static final String COOKIE_PATH = "/api/v1/auth";
-  private static final int MAX_USER_AGENT = 255; // column is varchar(255)
 
   private final LoginService loginService;
   private final SecurityProperties security;
+  private final RefreshCookies refreshCookies;
 
-  LoginController(LoginService loginService, SecurityProperties security) {
+  LoginController(
+      LoginService loginService, SecurityProperties security, RefreshCookies refreshCookies) {
     this.loginService = loginService;
     this.security = security;
+    this.refreshCookies = refreshCookies;
   }
 
   @PostMapping("/login")
@@ -48,7 +48,7 @@ class LoginController {
 
   @PostMapping("/refresh")
   ResponseEntity<LoginResponse> refresh(HttpServletRequest http, HttpServletResponse response) {
-    Cookie cookie = WebUtils.getCookie(http, security.refreshCookie().name());
+    Cookie cookie = WebUtils.getCookie(http, refreshCookies.name());
     if (cookie == null) {
       throw new InvalidRefreshTokenException();
     }
@@ -59,42 +59,21 @@ class LoginController {
 
   @PostMapping("/logout")
   ResponseEntity<Void> logout(HttpServletRequest http, HttpServletResponse response) {
-    Cookie cookie = WebUtils.getCookie(http, security.refreshCookie().name());
+    Cookie cookie = WebUtils.getCookie(http, refreshCookies.name());
     if (cookie != null) {
       loginService.logout(cookie.getValue());
     }
-    response.addHeader(HttpHeaders.SET_COOKIE, refreshCookie("", Duration.ZERO).toString());
+    refreshCookies.clear(response);
     return ResponseEntity.noContent().build();
   }
 
   /** 200 + Set-Cookie with the new refresh token + the access token in the body. */
   private ResponseEntity<LoginResponse> withRefreshCookie(
       LoginService.IssuedTokens tokens, HttpServletResponse response) {
-    ResponseCookie cookie = refreshCookie(tokens.refreshToken(), security.refreshTokenTtl());
-    response.addHeader(HttpHeaders.SET_COOKIE, cookie.toString()); // ADD, never replace
+    refreshCookies.write(response, tokens.refreshToken());
     return ResponseEntity.ok()
         .body(
             new LoginResponse(
                 tokens.accessToken(), "Bearer", security.accessTokenTtl().toSeconds()));
-  }
-
-  /**
-   * Same name, path and flags every time: the browser only replaces/deletes a cookie that matches.
-   */
-  private ResponseCookie refreshCookie(String value, Duration maxAge) {
-    SecurityProperties.RefreshCookie settings = security.refreshCookie();
-    return ResponseCookie.from(settings.name(), value)
-        .httpOnly(true)
-        .secure(settings.secure())
-        .sameSite(settings.sameSite())
-        .path(COOKIE_PATH)
-        .maxAge(maxAge)
-        .build();
-  }
-
-  /** Browsers can send user agents longer than the column; cut instead of failing with 500. */
-  private static String userAgent(HttpServletRequest http) {
-    String ua = http.getHeader("User-Agent");
-    return ua == null || ua.length() <= MAX_USER_AGENT ? ua : ua.substring(0, MAX_USER_AGENT);
   }
 }

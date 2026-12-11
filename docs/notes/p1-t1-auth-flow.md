@@ -346,6 +346,53 @@ LoginController.logout(HttpServletRequest, HttpServletResponse)
 
 ---
 
+## 6d. Social login: Google / Microsoft (P1-T2 part 2a)
+
+**Two filter chains now.** Spring tries them in `@Order`; the first whose matcher fits handles the
+request alone.
+
+| Chain | Order | Matches | Session | Who authenticates |
+| --- | --- | --- | --- | --- |
+| `socialLoginChain` | 1 | `/oauth2/**`, `/login/oauth2/**` | `IF_REQUIRED` (short; `JSESSIONID` HttpOnly, SameSite=Lax) | `oauth2Login` |
+| `securityFilterChain` | 2 | everything else | `STATELESS` | Bearer JWT (§2) |
+
+```
+Browser (SPA)             Our app (socialLoginChain)                  Google / mock
+  | GET /oauth2/authorization/google                                      |
+  |------------------------->| Spring: make state, nonce, PKCE verifier   |
+  |                          | → keep them in the short session           |
+  |<-- 302 Google /authorize?client_id&state&nonce&code_challenge --------|
+  |---------------------------------------------------------------------->| person logs in
+  |<------------------------ 302 /login/oauth2/code/google?code&state -----|
+  |------------------------->| Spring: state matches the session?         |
+  |                          | swap code + verifier + client_secret ----->| token endpoint
+  |                          |<------------------------- id_token -------|
+  |                          | verify signature, iss, aud, exp, nonce     |
+  |                          | → SocialLoginSuccessHandler (ours):         |
+  |                          |     OidcUser → SocialProfile               |
+  |                          |     SocialLoginService.login (1 tx):        |
+  |                          |       find (provider, sub) or create        |
+  |                          |       user + identity; issue refresh token  |
+  |                          |     RefreshCookies.write → Set-Cookie rt    |
+  |                          |     session.invalidate()                    |
+  |<-- 302 http://localhost:5173/auth/callback (no token in the URL) ------|
+  | POST /api/v1/auth/refresh (rt cookie + CSRF + Origin) → §6b → access token
+```
+
+| Piece | File | Written by |
+| --- | --- | --- |
+| Registrations google/microsoft | `application-mock-oidc.yml` (local, tests) / `application-real-oidc.yml` (prod, via the `prod` profile group) | learner |
+| Chain wiring + handlers | `config/SecurityConfig.socialLoginChain` | learner (+ fixes) |
+| Redirect URLs | `ticketing.security.social-login.*` → `SecurityProperties.SocialLogin` | learner |
+| Success handler | `identity/internal/api/SocialLoginSuccessHandler` | learner |
+| Same `rt` cookie as password login | `identity/internal/api/RefreshCookies` (also used by `LoginController`) | Claude |
+| Find, link or create the user (2b: link only on a verified email; name fallback "User", max 100) | `identity/internal/application/SocialLoginService` | learner |
+| Tables | `users` (email now nullable) + `user_identities` (V4) | learner |
+| Any check fails (Spring: state, code, cancel; ours: status ≠ ACTIVE) | `identity/internal/api/SocialLoginFailureHandler`: invalidate session → SPA `/login?error=social` | learner (2c) |
+| ID-token checks: Spring (signature, exp, aud, exact iss) + Microsoft "common" shape + `tid` check | `identity/internal/infra/IdTokenValidationConfig`, `MicrosoftIssuerValidator` | 2c-2 |
+
+---
+
 ## 7. When something goes wrong: errors
 
 ```
@@ -379,7 +426,12 @@ wrong/missing Origin or CSRF header on refresh/logout → 403, BEFORE any contro
 | Logout: 204 + cookie deleted, refresh after logout 401, other devices fine, no/unknown cookie 204 | `identity/LogoutIntegrationTest` (1d) |
 | CSRF + Origin on refresh/logout (403s, token not used up), XSRF cookie readable, Bearer exempt | `identity/CsrfProtectionIntegrationTest` (1d) |
 | Forged access tokens: expired, `alg: none`, wrong audience/issuer, other key → 401 (+ valid control) | `identity/ForgedAccessTokenIntegrationTest` (1d) |
-| Tables exist, migrations 1, 2 and 3 applied | `FlywayMigrationIntegrationTest` |
+| Social login: redirect with state/nonce/PKCE + Lax session cookie; first login creates user + identity; rt cookie + redirect without tokens; same `sub` reuses the user; Google and Microsoft kept apart | `identity/SocialLoginIntegrationTest` (P1-T2 2a) |
+| Find-or-create + refresh token in one transaction; unverified email → `users.email` NULL | `identity/SocialLoginServiceIntegrationTest` (P1-T2 2a) |
+| Linking (ADR-007): verified email → link to existing user (case-insensitive, user data untouched), Google + Microsoft → one user; unverified → separate user with NULL email (takeover blocked); no email; display-name fallback and cut | `identity/SocialAccountLinkingIntegrationTest` (P1-T2 2b) |
+| Failures end cleanly: tampered state, failed attempt ends the session, replayed callback, cancel at provider, LOCKED user (link rolled back), returning user now LOCKED → error page, no `rt` | `identity/SocialLoginFailureIntegrationTest` (P1-T2 2c) |
+| Microsoft multi-tenant issuer: shape, host, v2, tenant == tid; Spring checks kept | `identity/internal/infra/MicrosoftIssuerValidatorTest` (P1-T2 2c, unit) |
+| Tables exist, migrations 1 to 4 applied | `FlywayMigrationIntegrationTest` |
 | bcrypt cost measurement | `identity/BcryptCostDrillTest` |
 
 ---
@@ -391,3 +443,7 @@ wrong/missing Origin or CSRF header on refresh/logout → 403, BEFORE any contro
 | 2026-12-07 | 1a + 1b | First version: register, login, access token, `/users/me`, JWKS, prod keys, errors |
 | 2026-12-08 | 1c | Refresh tokens: V3 table, new files in the map, beans in §1, refresh in the gates (§2), login now issues the cookie (§4), new §6b refresh flow + family timeline + the transaction trap, new error (§7), new test row (§8) |
 | 2026-12-09 | 1d | `OriginCheckFilter` in the map; Origin + CSRF gates in §2; login sends the XSRF cookie and adds (not sets) `rt` (§4); refresh needs CSRF + Origin (§6b); new §6c logout; 403s in §7; 3 new test rows in §8 |
+| 2026-12-11 | P1-T2 2a | New §6d social login: two filter chains, the full redirect dance, which file does what; 2 new test rows in §8; migrations 1 to 4 |
+| 2026-12-11 | P1-T2 2b | §6d: SocialLoginService now links on a verified email; new test row for linking rules in §8 |
+| 2026-12-11 | P1-T2 2c-1 | §6d: own failure handler (invalidates session), status check on social login; new failure test row in §8 |
+| 2026-12-11 | P1-T2 2c-2 | §6d: ID-token validation row (Microsoft issuer shape + tid); new unit-test row in §8 |
