@@ -9,7 +9,12 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
 import org.springframework.test.context.ActiveProfiles;
+import org.springframework.test.context.DynamicPropertyRegistry;
+import org.springframework.test.context.DynamicPropertySource;
+import org.testcontainers.containers.GenericContainer;
+import org.testcontainers.containers.wait.strategy.Wait;
 import org.testcontainers.postgresql.PostgreSQLContainer;
+import org.testcontainers.utility.DockerImageName;
 
 /**
  * Base class for full-app integration tests (`it` profile, SPEC 4.1): the real app on a random port
@@ -18,14 +23,37 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
  * values (e.g. random emails).
  */
 @SpringBootTest(webEnvironment = SpringBootTest.WebEnvironment.RANDOM_PORT)
-@ActiveProfiles("it")
+@ActiveProfiles({"it", "mock-oidc"})
 public abstract class PostgresIntegrationTest {
 
   @ServiceConnection
   static final PostgreSQLContainer POSTGRES = new PostgreSQLContainer("postgres:18.7-alpine");
 
+  /**
+   * A real OIDC provider for tests (P1-T2): plays Google at /google and Microsoft at /microsoft.
+   * interactiveLogin = a login form where the test chooses the user (username = sub) and the claims
+   * (email, email_verified, name), exactly as done by hand in notes p1-t2 Q5.
+   */
+  static final GenericContainer<?> MOCK_OIDC =
+      new GenericContainer<>(DockerImageName.parse("ghcr.io/navikt/mock-oauth2-server:7.0.2"))
+          .withEnv("JSON_CONFIG", "{\"interactiveLogin\": true}")
+          .withExposedPorts(8080)
+          .waitingFor(Wait.forHttp("/default/.well-known/openid-configuration"));
+
   static {
     POSTGRES.start();
+    MOCK_OIDC.start();
+  }
+
+  /** application-mock-oidc.yml builds the issuer URLs from MOCK_OIDC_URL (default: Compose). */
+  @DynamicPropertySource
+  static void mockOidc(DynamicPropertyRegistry registry) {
+    registry.add("MOCK_OIDC_URL", PostgresIntegrationTest::mockOidcUrl);
+  }
+
+  /** e.g. http://localhost:54321 ; "Google" is mockOidcUrl() + "/google". */
+  protected static String mockOidcUrl() {
+    return "http://" + MOCK_OIDC.getHost() + ":" + MOCK_OIDC.getMappedPort(8080);
   }
 
   private final HttpClient http = HttpClient.newHttpClient();
@@ -116,6 +144,11 @@ public abstract class PostgresIntegrationTest {
     String header = setCookieHeader(response, name);
     int end = header.indexOf(';');
     return header.substring(name.length() + 1, end < 0 ? header.length() : end);
+  }
+
+  /** Full URL of a path on the running app, e.g. appUrl("/oauth2/authorization/google"). */
+  protected String appUrl(String path) {
+    return "http://localhost:" + port + path;
   }
 
   private HttpRequest.Builder request(String path) {

@@ -1,0 +1,19 @@
+# mock-oidc profile: Google and Microsoft are played by mock-oauth2-server (local + tests), P1-T2
+spring:
+  security:
+    oauth2:
+      client:
+        registration:
+          google:
+            client-id: ticketing-google
+            client-secret: mock-not-a-secret
+            scope: openid, email, profile
+          microsoft:
+            client-id: ticketing-microsoft
+            client-secret: mock-not-a-secret
+            scope: openid, email, profile
+        provider:
+          google:
+            issuer-uri: ${MOCK_OIDC_URL:http://localhost:8082}/google
+          microsoft:
+            issuer-uri: ${MOCK_OIDC_URL:http://localhost:8082}/microsoft

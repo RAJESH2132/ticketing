@@ -20,6 +20,6 @@ class FlywayMigrationIntegrationTest extends PostgresIntegrationTest {
             "SELECT version FROM flyway_schema_history WHERE success ORDER BY installed_rank",
             String.class);
 
-    assertThat(applied).containsExactly("1", "2", "3");
+    assertThat(applied).containsExactly("1", "2", "3", "4");
   }
 }

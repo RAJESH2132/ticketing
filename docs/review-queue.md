@@ -26,3 +26,8 @@ Questions to re-answer from memory later. Remove an item once you answer it well
 | 2026-12-09 | Auth | Stolen refresh token replayed after you refreshed: what happens to the rows (revoked, not deleted) and WHY are you logged out too? | P1-T1 quiz Q1 partial (notes p1-t1 Q31) |
 | 2026-12-09 | Auth | The revoke was lost: rollback on RuntimeException, `noRollbackFor`, and why the caller must NOT be @Transactional (outermost decides) | P1-T1 quiz Q2 partial (notes p1-t1 Q31) |
 | 2026-12-09 | Auth | CSRF: the attacker never READS the cookie, it makes your browser USE it. Why is Bearer exempt? Origin check vs double-submit: one attack each stops alone | P1-T1 quiz Q3 not yet (notes p1-t1 Q31) |
+| 2026-12-11 | Social login | Why no token in the `/auth/callback` URL; how does the SPA get its access token? What lands in `users.email` if `email_verified` is missing? | P1-T2 quiz Q1 answered by Claude (notes p1-t2 Q29) |
+| 2026-12-11 | Social login | Two filter chains: first-match rule, what if the API chain is first, IF_REQUIRED vs STATELESS | P1-T2 quiz Q2 answered by Claude (notes p1-t2 Q29) |
+| 2026-12-11 | Account linking | Unverified provider email matching a local user: what happens and why (takeover, NULL email)? Why a link adds a row | P1-T2 quiz Q3 answered by Claude (notes p1-t2 Q29) |
+| 2026-12-11 | Account linking | Blocked user via Google: why the check is in the social service, why the link is rolled back | P1-T2 quiz Q4 answered by Claude (notes p1-t2 Q29) |
+| 2026-12-11 | OIDC | Microsoft multi-tenant issuer: why no exact check, what we check instead (shape + tid) | P1-T2 quiz Q5 answered by Claude (notes p1-t2 Q29) |

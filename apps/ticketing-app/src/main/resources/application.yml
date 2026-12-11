@@ -28,6 +28,9 @@ ticketing:
       secure: false
     cors-allowed-origins:
       - http://localhost:5173
+    social-login:
+      success-redirect: http://localhost:5173/auth/callback      # frontend page that calls /auth/refresh
+      failure-redirect: http://localhost:5173/login?error=social  
 
 management:
   endpoints:
@@ -42,3 +45,9 @@ springdoc:
     enabled: false
   swagger-ui:
     enabled: false
+server:
+  servlet:
+    session:
+      cookie:
+        http-only: true
+        same-site: lax

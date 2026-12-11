@@ -45,7 +45,12 @@ import org.testcontainers.postgresql.PostgreSQLContainer;
     properties = {
       "DB_URL=jdbc:postgresql://replaced-by-testcontainers/unused",
       "DB_USERNAME=dummy",
-      "DB_PASSWORD=dummy"
+      "DB_PASSWORD=dummy",
+      // social login (P1-T2): prod reads the client registrations from the environment
+      "GOOGLE_CLIENT_ID=dummy-google-client",
+      "GOOGLE_CLIENT_SECRET=dummy-google-secret",
+      "MICROSOFT_CLIENT_ID=dummy-microsoft-client",
+      "MICROSOFT_CLIENT_SECRET=dummy-microsoft-secret"
     })
 @ActiveProfiles("prod")
 @Testcontainers
@@ -130,19 +135,17 @@ class ProdProfileTest {
             // on a random free port so it never clashes with the main test app
             .web(WebApplicationType.SERVLET)
             .properties(
-                Map.of(
-                    "server.port",
-                    "0",
-                    "DB_URL",
-                    postgres.getJdbcUrl(),
-                    "DB_USERNAME",
-                    postgres.getUsername(),
-                    "DB_PASSWORD",
-                    postgres.getPassword(),
-                    "JWT_PRIVATE_KEY",
-                    TestRsaKeys.PRIVATE_PEM,
-                    "JWT_PUBLIC_KEY",
-                    TestRsaKeys.PUBLIC_PEM))
+                Map.ofEntries(
+                    Map.entry("server.port", "0"),
+                    Map.entry("DB_URL", postgres.getJdbcUrl()),
+                    Map.entry("DB_USERNAME", postgres.getUsername()),
+                    Map.entry("DB_PASSWORD", postgres.getPassword()),
+                    Map.entry("JWT_PRIVATE_KEY", TestRsaKeys.PRIVATE_PEM),
+                    Map.entry("JWT_PUBLIC_KEY", TestRsaKeys.PUBLIC_PEM),
+                    Map.entry("GOOGLE_CLIENT_ID", "dummy-google-client"),
+                    Map.entry("GOOGLE_CLIENT_SECRET", "dummy-google-secret"),
+                    Map.entry("MICROSOFT_CLIENT_ID", "dummy-microsoft-client"),
+                    Map.entry("MICROSOFT_CLIENT_SECRET", "dummy-microsoft-secret")))
             .run()) {
       MDC.put("requestId", "json-check-42");
       try {
@@ -172,6 +175,8 @@ class ProdProfileTest {
                 .close())
         .hasStackTraceContaining("DB_URL")
         .hasStackTraceContaining("JWT_PRIVATE_KEY")
-        .hasStackTraceContaining("JWT_PUBLIC_KEY");
+        .hasStackTraceContaining("JWT_PUBLIC_KEY")
+        .hasStackTraceContaining("GOOGLE_CLIENT_ID")
+        .hasStackTraceContaining("MICROSOFT_CLIENT_SECRET");
   }
 }

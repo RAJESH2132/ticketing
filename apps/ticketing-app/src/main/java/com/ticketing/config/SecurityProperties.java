@@ -18,6 +18,10 @@ public record SecurityProperties(
     @NotNull @DurationMin(minutes = 1) Duration accessTokenTtl,
     @NotNull @DurationMin(hours = 1) Duration refreshTokenTtl,
     @NotNull @Valid RefreshCookie refreshCookie,
-    @NotEmpty List<String> corsAllowedOrigins) {
+    @NotEmpty List<String> corsAllowedOrigins,
+    @NotNull @Valid SocialLogin socialLogin) {
   public record RefreshCookie(@NotBlank String name, @NotBlank String sameSite, boolean secure) {}
+
+  /** Where the browser goes after a social login (P1-T2). */
+  public record SocialLogin(@NotBlank String successRedirect, @NotBlank String failureRedirect) {}
 }
