@@ -55,7 +55,10 @@ Run every check the CI runs: `./mvnw verify` (needs Docker for the Testcontainer
 | Actuator health with a locked-down `prod` profile and fail-fast secrets | Done (Phase 0) |
 | Request ID on every log line; JSON logs in production | Done (Phase 0) |
 | CI on GitHub Actions; `main` protected by a required green build | Done (Phase 0) |
-| Events, shows and seat maps; booking with concurrency control; authentication | Planned (Phase 1) |
+| Authentication: email + password (bcrypt), RS256 access tokens, rotating refresh tokens with reuse detection, CSRF + Origin checks | Done (Phase 1, P1-T1) |
+| Google and Microsoft login (OIDC + PKCE), account linking only on a verified email | Done (Phase 1, P1-T2) |
+| Authorization: roles in the token, method security, ownership checks (404, IDOR-tested), "my sessions" | Done (Phase 1, P1-T3) |
+| Events, shows and seat maps; booking with concurrency control | Planned (Phase 1) |
 | Caching, rate limiting, observability | Planned (Phase 2) |
 | Kafka, outbox, payment saga | Planned (Phase 3) |
 | Microservices split, gateway, resilience | Planned (Phase 4) |

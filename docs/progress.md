@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 1, P1-T3 Authorization in progress (3a fdb5ad4, 3b 2b98269 done; 3c my-sessions done, 152 tests green; next commit 3c, then 3d). P1-T2 done (PR #6, 71b9454)
+## Current: Phase 1, P1-T3 Authorization in progress (3a fdb5ad4, 3b 2b98269 done; 3a-3c done (cae6c0e), 152 tests; 3d break-it drills). P1-T2 done (PR #6, 71b9454)
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -295,7 +295,15 @@ Status:
         `SessionRow` (binary name `$`) → own file `infra/SessionRow.java`.
   - [x] `./mvnw verify` (2026-12-13) → 152 tests, 0 failures, 0 Checkstyle violations,
         BUILD SUCCESS. **3c done.**
-- [ ] Commit 3c (learner), then 3d: break-it drills, card sections 2-7, quiz, PR.
+- [x] Commit 3c (learner): cae6c0e.
+- [ ] 3d (started 2026-12-13): break-it drills (learner runs, pastes output) → card 2-7 → quiz → PR.
+  - [x] Drills run by Claude on request (notes Q14), all 4 matched predictions; evidence in card 5b.
+  - [x] Card `rbac-and-ownership.md` sections 2-4, 6 and 7 written by Claude at the learner's request (2026-12-13); card complete. Interview line → review queue.
+  - [x] Quiz answered by Claude at the learner's request; all 3 → review queue (notes Q15).
+  - [x] README feature table (auth rows were still "Planned" after P1-T1/T2) + playbook index Phase 1.
+  - [ ] Final verify, commit, push, PR.
+  - Drills: 1 IDOR by hand (curl), 2 remove ownership check (revokeFamily), 3 remove
+    @EnableMethodSecurity, 4 role escalation via register body + self-grant (curl).
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock

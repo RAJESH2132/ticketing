@@ -324,3 +324,64 @@ The whole 3c flow in five steps:
 4. `DELETE /users/me/sessions/{id}` → ONE UPDATE with `family_id = id AND user_id = me`.
 5. Rows changed: 1+ → 204; 0 → `SessionNotFoundException` → 404 NOT_FOUND (not mine or not
    there: same path, same answer).
+
+## Q14. 3d break-it drills: run by Claude at the learner's request (2026-12-13)
+
+Learner: "you run the drills and write the results". All four run with a prediction first; all
+matched. Evidence in `docs/playbook/rbac-and-ownership.md` 5b. App started by Claude for drills
+1 and 4 (none was running) and stopped afterwards; drill code changes undone with `git checkout --`.
+
+| Drill | Result | Lesson |
+| --- | --- | --- |
+| 1 IDOR by hand | Bob's id and a made-up id → identical 404 (only traceId differs); Bob still logged in | owner in the WHERE = one path, one answer |
+| 2 `revokeFamily` instead of `revokeFamilyOfUser` | 2 IDOR tests red (404 → 204); matrix 20/20 green | only a two-user test catches IDOR |
+| 3 no `@EnableMethodSecurity` | USER/ORGANIZER/self-promotion → 204; app started without any warning | annotations need something that reads them; test the denial |
+| 4 roles + id in register body, self-grant | id and roles ignored, token `["USER"]`, self-grant 403 | DTOs without role/status/id fields make mass assignment impossible |
+
+## Q15. P1-T3 quiz: answered by Claude at the learner's request (2026-12-13)
+
+All 3 → review queue (re-answer from memory).
+
+**1. What: valid token → `@PreAuthorize("hasRole('ORGANIZER')")` → 200 or 403?**
+1. `BearerTokenAuthenticationFilter` takes the token from `Authorization: Bearer ...`.
+2. `JwtDecoder` checks alg (RS256), signature (public key), `exp`, `iss`, `aud`. Any failure → 401;
+   the controller is never reached.
+3. Our `JwtAuthenticationConverter` reads the `roles` claim, e.g. `["ORGANIZER","USER"]`, and
+   adds `ROLE_` → authorities `ROLE_ORGANIZER`, `ROLE_USER` (+ `FACTOR_BEARER`). The result is a
+   `JwtAuthenticationToken` stored in the `SecurityContext` for this request.
+4. The request reaches the controller bean, which is wrapped in a proxy (thanks to
+   `@EnableMethodSecurity`). Before the method runs, the proxy evaluates `hasRole('ORGANIZER')`
+   = "does the SecurityContext hold `ROLE_ORGANIZER`?".
+5. Yes → the method runs → 200. No → `AccessDeniedException` → our `GlobalExceptionHandler` →
+   403 `FORBIDDEN` ProblemDetail. The method body never ran.
+No database access in steps 1-5: everything comes from the signed token.
+
+**2. Why / trade-off: roles in the token vs loading them per request; "removed admin must lose
+access immediately".**
+- Gain: no query per request (fast, scales horizontally, any instance can check any token with
+  only the public key), the API stays stateless.
+- Pay: staleness. The token is a signed snapshot taken at login/refresh; a removed role keeps
+  working until the access token expires (≤ 15 min). Same for a revoked session.
+- "Immediately" options, cheapest first:
+  1. Shorter access-token TTL (e.g. 2-5 min): smaller window, more refreshes; not "immediate".
+  2. Deny-list in Redis: on a role removal or revocation, store the user id (or session id / jti)
+     with a TTL equal to the token lifetime; a filter checks it on every request → 401. Costs one
+     fast lookup per request; only the changed users are listed.
+  3. Per-request role lookup (DB or cache) for sensitive endpoints only, e.g. `/admin/**`: exact,
+     costs a query on those calls.
+  Pick 2 (or 3 for admin endpoints only) and keep the 15-min tokens elsewhere. Also revoke the
+  user's refresh-token families so they cannot get a new token.
+
+**3. Failure: `findById(id)` + `@PreAuthorize("hasRole('USER')")` on `GET /bookings/{id}`; matrix
+all green.**
+- Wrong: the role check answers "may a USER view bookings?" (yes), never "is THIS booking yours?".
+  That is IDOR (OWASP API #1, Broken Object Level Authorization).
+- Attack: log in as any user, call `GET /bookings/{id}` with other ids (ids leak in links, emails,
+  logs, support screenshots; even UUIDs are not a secret, just hard to guess) → read strangers'
+  bookings: names, seats, payment status.
+- Why the matrix is green: it tests one caller with its OWN or a random id; it checks roles, not
+  ownership (drill 2 showed exactly this).
+- Fix: `bookingRepository.findByIdAndUserId(id, me)` with `me` from the token → empty → 404
+  NOT_FOUND (owner or ADMIN per SPEC 6: ADMIN path checked explicitly).
+- Test that catches it: a two-user IDOR test: user A creates a booking, user B requests it → 404,
+  identical to a random id (ADR-008 makes it part of P1-T7's acceptance).

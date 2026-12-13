@@ -18,3 +18,14 @@ break-it drills) · Trade-offs · Interview Line.
 | [ci-github-actions](ci-github-actions.md) | P0-T4 | CI workflow, required checks, branch protection |
 
 Decisions live in [`../adr/`](../adr/); learning questions in [`../notes/`](../notes/).
+
+## Phase 1: Monolith Core
+
+| Card | Task | Topic |
+| --- | --- | --- |
+| [password-hashing](password-hashing.md) | P1-T1 | bcrypt cost, equal-time login failures |
+| [authn-jwt](authn-jwt.md) | P1-T1 | RS256 access tokens, JWKS, validation |
+| [refresh-rotation](refresh-rotation.md) | P1-T1 | Rotating refresh tokens, reuse detection, logout, CSRF + Origin |
+| [oauth2-oidc-pkce](oauth2-oidc-pkce.md) | P1-T2 | Google/Microsoft login: authorization code, PKCE, state, nonce |
+| [account-linking](account-linking.md) | P1-T2 | Identity = (provider, subject); link only on a verified email |
+| [rbac-and-ownership](rbac-and-ownership.md) | P1-T3 | Roles, method security, ownership checks, IDOR, 401/403/404 |
