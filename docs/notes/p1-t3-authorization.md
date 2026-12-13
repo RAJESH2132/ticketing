@@ -30,12 +30,15 @@ authorities `ROLE_USER`, `ROLE_ADMIN`. Trade-off: a role change takes effect onl
 access token (≤ 15 minutes): the price of stateless tokens.
 
 Check questions (asked 2026-12-13; learner first asked for study notes, then answered):
+
 1. A USER calls an ADMIN-only endpoint with a valid token: 401 or 403? With no token at all?
+
    Learner: "403; no token → 401". **Correct.**
 2. User A requests user B's booking by id: why 404 and not 403?
+
    Learner: "403 would tell the other user that data exists for that booking, so we say not
-   found if it doesn't belong to them". **Correct.** Interview word to add: *enumeration*
-   (trying ids one by one; every 403 would confirm a real record).
+    found if it doesn't belong to them". **Correct.** Interview word to add: *enumeration*
+    (trying ids one by one; every 403 would confirm a real record).
 
 Decision: prove IDOR on "my sessions" (`/users/me/sessions/{id}`) in P1-T3; P1-T4 (events)
 and P1-T7 (bookings) add their endpoints to the same role matrix and their own IDOR tests.
@@ -60,6 +63,7 @@ Two different ideas, stored in two different places:
 
 Ana with roles USER + ORGANIZER: creates "Jazz Night" (`events.organizer_id = Ana`) and buys a
 ticket for "Rock Fest" (`bookings.user_id = Ana`). Editing Jazz Night: role check (ORGANIZER)
+
 + ownership check (`organizer_id = Ana`). Editing Rock Fest: role passes, ownership fails → 404.
 No per-event roles table is needed; that is what the ownership column already says. A real
 per-event role table (e.g. co-organizers, door staff) would be ReBAC / "event_members"; not in
@@ -107,12 +111,123 @@ Review of pieces 2-3: `UserRole.id` → `UserRole.Id` in the repository (type, n
 ## Q7. 3a step 4: two red tests after adding the converter (2026-12-13)
 
 `./mvnw verify` → 115 tests, 2 failures. Real messages:
+
 - `["ROLEUSER", "ROLEORGANIZER", "FACTOR_BEARER"]` expected `["ROLE_USER", "ROLE_ORGANIZER"]`
 - no roles claim: expected empty but was `["FACTOR_BEARER"]`
 
 Two causes:
+
 1. **Learner bug:** prefix `"ROLE"` instead of `"ROLE_"` → `ROLEADMIN`; `hasRole('ADMIN')` looks
+
    for exactly `ROLE_ADMIN`, so every role check would silently deny. The test caught it.
 2. **Test bug (Claude's):** Spring Security 7 adds a `FACTOR_BEARER` authority to every bearer-token
+
    login: a record of HOW the caller authenticated (for multi-factor rules such as "password AND
-   one-time code"), not a permission. The tests now ignore `FACTOR_*` authorities.
+    one-time code"), not a permission. The tests now ignore `FACTOR_*` authorities.
+
+## Q8. The JwtAuthenticationConverter bean: what it does, who calls it, when (2026-12-13)
+
+Code (`config/SecurityConfig.java`):
+
+```java
+@Bean
+JwtAuthenticationConverter jwtAuthenticationConverter() {
+  JwtGrantedAuthoritiesConverter authorities = new JwtGrantedAuthoritiesConverter();
+  authorities.setAuthoritiesClaimName("roles"); // which claim to read
+  authorities.setAuthorityPrefix("ROLE_");      // what to put in front of each value
+  JwtAuthenticationConverter converter = new JwtAuthenticationConverter();
+  converter.setJwtGrantedAuthoritiesConverter(authorities);
+  return converter;
+}
+```
+
+**What it does, in one line:** turns a *verified token* (`Jwt`) into a *logged-in caller* (an
+`Authentication`) with a list of **authorities** (permissions Spring can check).
+
+**Two objects, two jobs:**
+
+| Object | Job | Example |
+| --- | --- | --- |
+| `JwtGrantedAuthoritiesConverter` (the inner one) | reads ONE claim, makes one authority per value, adds a prefix | `"roles": ["USER","ADMIN"]` → `ROLE_USER`, `ROLE_ADMIN` |
+| `JwtAuthenticationConverter` (the outer one, the bean) | builds the whole `JwtAuthenticationToken`: the `Jwt` + those authorities (+ `FACTOR_BEARER` in Spring Security 7, Q7) + the name (`sub`) | what `@AuthenticationPrincipal Jwt` and `hasRole(...)` read later |
+
+**Without the bean** Spring's default reads the `scope` / `scp` claim with prefix `SCOPE_`
+(an OAuth2 convention for "what this app may do", e.g. `SCOPE_read`). Our tokens have no `scope`,
+so callers would get NO role authorities and every `hasRole(...)` would deny.
+
+**Who invokes it: nobody in our code.** Two moments:
+
+1. **Startup (once).** `SecurityConfig` says `.oauth2ResourceServer(oauth2 -> oauth2.jwt(...))`.
+
+   While building the API filter chain, Spring Security looks in the application context for a
+    bean of type `JwtAuthenticationConverter`. Found → it is wired into the chain. (Same trick
+    as the `JwtDecoder` bean from `JwtKeyConfig`: declare a bean, Spring finds it by type.)
+2. **Every request with** `Authorization: Bearer ...`**:**
+
+```
+BearerTokenAuthenticationFilter        takes the token text from the header
+   ▼
+JwtAuthenticationProvider
+   ├─ JwtDecoder.decode(token)          signature, alg, exp, iss, aud   ✗ → 401
+   └─ jwtAuthenticationConverter.convert(jwt)   ← OUR BEAN
+          └─ JwtGrantedAuthoritiesConverter: claim "roles" → ROLE_USER, ROLE_ADMIN
+   ▼
+JwtAuthenticationToken (authenticated)  stored in the SecurityContext for this request
+   ▼
+later: @PreAuthorize("hasRole('ADMIN')") (3b) asks: does the SecurityContext hold ROLE_ADMIN?
+       yes → method runs; no → 403
+```
+
+**Why** `ROLE_`**:** `hasRole('ADMIN')` is shorthand for `hasAuthority('ROLE_ADMIN')`; Spring adds
+`ROLE_` itself. So the authority must be spelled exactly `ROLE_ADMIN` (Q7: `"ROLE"` gave
+`ROLEADMIN` → silent deny for everyone).
+
+**Note:** the converter does NOT go to the database. Roles come from the signed token, put there
+by `TokenService` at login/refresh. That is the stateless trade-off: fast requests, but a role
+change waits for the next access token (≤ 15 min).
+
+**Test:** `UserRolesIntegrationTest` (`should_mapRolesClaimToRoleAuthorities...`,
+`should_grantNoAuthorities_when_tokenHasNoRolesClaim`) calls the bean directly with a hand-made
+`Jwt`. The end-to-end proof (real token → real endpoint → 403/200) is the role matrix in 3b.
+
+Interview line: "The resource server verifies the JWT, then a JwtAuthenticationConverter maps
+our `roles` claim to `ROLE_*` authorities; method security checks those. No DB lookup per request,
+so role changes apply with the next access token."
+
+## Q9. 3b review of pieces 1-3 (2026-12-13)
+
+| Piece | Found | Fix | Lesson |
+| --- | --- | --- | --- |
+| 1 `@EnableMethodSecurity` | correct, on `SecurityConfig` | – | without it every `@PreAuthorize` is silently ignored → ADMIN-only endpoint open to every logged-in user |
+| 2 `GrantRoleRequest` | `import javax.management.relation.Role;` | `import com.ticketing.identity.internal.domain.Role;` | IDE auto-import picked a JDK class with the same name (JMX). Always check the import of a short common name |
+| 3 `UserNotFoundException` | `code: "NOT FOUND", message: "..."` and no `;` | `super(HttpStatus.NOT_FOUND, "NOT_FOUND", "User not found.");` | `code:` / `message:` are the IDE's grey parameter-name hints, not Java (Java has no named arguments); the code must match SPEC 7.1 exactly: `NOT_FOUND` with underscore |
+
+## Q10. The second `if` in RoleAdminService.grant, and review of pieces 3-5 (2026-12-13)
+
+```java
+if (!userRoles.existsById(new UserRole.Id(userId, role))) {   // does row (Bob, ORGANIZER) exist?
+  userRoles.save(UserRole.grant(userId, role, clock));         // no → insert it
+}                                                              // yes → do nothing
+```
+
+The key of a `user_roles` row is the PAIR (user, role), so `new UserRole.Id(userId, role)` is
+"the id of the row we are about to create". `existsById` = `SELECT 1 ... WHERE user_id=? AND role=?`.
+Already there → skip: "Bob is an ORGANIZER" is already true, so granting again is a no-op
+(**idempotent**: doing it twice = doing it once). Test: `should_return204AndKeepOneRow...`.
+
+Without the `if` (correction of the earlier hint "what would the PK do"): Spring Data's `save()`
+sees an entity whose id is already set and calls `merge`, not `persist`. Merge loads the existing
+row and UPDATEs it: no PK error, but `created_at` is overwritten with "now", so the audit answer
+"when was Bob made ORGANIZER?" becomes wrong. The `if` keeps the original grant time.
+
+Remaining gap (accepted): two admins granting the same role at the same instant can both pass the
+`if`; the second INSERT then hits the PK → 500. Rare admin-only action; the DB still keeps the
+data correct. Fix if ever needed: catch `DataIntegrityViolationException` → treat as success.
+
+Review: piece 3 fixed (`NOT_FOUND`). Piece 4 logic correct. Piece 5 two bugs:
+1. `@PreAuthorize("ROLE_ADMIN")` → `@PreAuthorize("hasRole('ADMIN')")`. The string is a SpEL
+   expression (a tiny language Spring evaluates), not a role name; `ROLE_ADMIN` alone is read as
+   "a property called ROLE_ADMIN" → evaluation error, not a role check.
+2. `import io.swagger.v3.oas.annotations.parameters.RequestBody` (OpenAPI documentation annotation)
+   → `org.springframework.web.bind.annotation.RequestBody`. With the Swagger one Spring does not
+   read the body at all. Second auto-import trap after `javax.management.relation.Role` (Q9).

@@ -1,0 +1,144 @@
+package com.ticketing.identity;
+
+import static org.assertj.core.api.Assertions.assertThat;
+
+import com.ticketing.support.PostgresIntegrationTest;
+import java.net.http.HttpResponse;
+import java.util.EnumMap;
+import java.util.Map;
+import java.util.UUID;
+import java.util.stream.Stream;
+import org.junit.jupiter.api.BeforeAll;
+import org.junit.jupiter.api.TestInstance;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.Arguments;
+import org.junit.jupiter.params.provider.MethodSource;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.jdbc.core.JdbcTemplate;
+
+/**
+ * P1-T3 3b: the role-by-endpoint matrix (SPEC P1-T3 "Tests"). Every caller type × every endpoint →
+ * the exact status. A new endpoint is not done until it has a row here (ADR-008: P1-T4 events,
+ * P1-T7 bookings).
+ *
+ * <p>401 = we don't know you; 403 = we know you, your role may not; 2xx = allowed.
+ */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS) // one set of users + tokens for all 12 cases
+class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
+
+  private static final String PASSWORD = "correct horse battery";
+
+  enum Caller {
+    ANONYMOUS,
+    USER,
+    ORGANIZER,
+    ADMIN
+  }
+
+  /** {target} is replaced by a real user's id at run time. */
+  enum Endpoint {
+    MY_PROFILE("GET", "/api/v1/users/me", null),
+    GRANT_ROLE("POST", "/api/v1/admin/users/{target}/roles", "{\"role\": \"ORGANIZER\"}"),
+    JWKS("GET", "/.well-known/jwks.json", null);
+
+    final String method;
+    final String path;
+    final String body;
+
+    Endpoint(String method, String path, String body) {
+      this.method = method;
+      this.path = path;
+      this.body = body;
+    }
+  }
+
+  /** One matrix row: the expected status for ANONYMOUS, USER, ORGANIZER, ADMIN (in that order). */
+  private static Stream<Arguments> row(
+      Endpoint endpoint, int anonymous, int user, int org, int admin) {
+    return Stream.of(
+        Arguments.of(endpoint, Caller.ANONYMOUS, anonymous),
+        Arguments.of(endpoint, Caller.USER, user),
+        Arguments.of(endpoint, Caller.ORGANIZER, org),
+        Arguments.of(endpoint, Caller.ADMIN, admin));
+  }
+
+  static Stream<Arguments> matrix() {
+    return Stream.of(
+            //  endpoint              ANONYMOUS  USER  ORGANIZER  ADMIN
+            row(Endpoint.MY_PROFILE, 401, 200, 200, 200),
+            row(Endpoint.GRANT_ROLE, 401, 403, 403, 204),
+            row(Endpoint.JWKS, 200, 200, 200, 200))
+        .flatMap(rows -> rows);
+  }
+
+  @Autowired JdbcTemplate jdbc;
+
+  private final Map<Caller, String> tokens = new EnumMap<>(Caller.class);
+  private String targetUserId;
+
+  @BeforeAll
+  void createOneUserPerRole() throws Exception {
+    tokens.put(Caller.USER, tokenFor(registerWithRoles()));
+    tokens.put(Caller.ORGANIZER, tokenFor(registerWithRoles("ORGANIZER")));
+    tokens.put(Caller.ADMIN, tokenFor(registerWithRoles("ADMIN")));
+    targetUserId = jsonField(register(newEmail()).body(), "id");
+  }
+
+  @ParameterizedTest(name = "{1} → {0} → {2}")
+  @MethodSource("matrix")
+  void should_returnExpectedStatus_when_callerCallsEndpoint(
+      Endpoint endpoint, Caller caller, int expectedStatus) throws Exception {
+    HttpResponse<String> response =
+        call(
+            endpoint.method,
+            endpoint.path.replace("{target}", targetUserId),
+            tokens.get(caller), // null for ANONYMOUS
+            endpoint.body);
+
+    assertThat(response.statusCode()).as(response.body()).isEqualTo(expectedStatus);
+    if (expectedStatus == 403) {
+      assertThat(jsonField(response.body(), "code")).isEqualTo("FORBIDDEN"); // SPEC 7.1
+    }
+  }
+
+  // ---------- helpers ----------
+
+  private static String newEmail() {
+    return "matrix-" + UUID.randomUUID() + "@example.com";
+  }
+
+  private HttpResponse<String> register(String email) throws Exception {
+    HttpResponse<String> registered =
+        postJson(
+            "/api/v1/auth/register",
+            """
+            {"email": "%s", "password": "%s", "displayName": "Matrix"}
+            """
+                .formatted(email, PASSWORD));
+    assertThat(registered.statusCode()).isEqualTo(201);
+    return registered;
+  }
+
+  /** Registers a user (gets USER) and grants the extra roles straight in the database. */
+  private String registerWithRoles(String... extraRoles) throws Exception {
+    String email = newEmail();
+    String userId = jsonField(register(email).body(), "id");
+    for (String role : extraRoles) {
+      jdbc.update(
+          "INSERT INTO user_roles (user_id, role) VALUES (?, ?)", UUID.fromString(userId), role);
+    }
+    return email;
+  }
+
+  private String tokenFor(String email) throws Exception {
+    HttpResponse<String> login =
+        postJson(
+            "/api/v1/auth/login",
+            """
+            {"email": "%s", "password": "%s"}
+            """
+                .formatted(email, PASSWORD));
+    assertThat(login.statusCode()).isEqualTo(200);
+    return jsonField(login.body(), "accessToken");
+  }
+}

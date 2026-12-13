@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 1, P1-T3 Authorization in progress (3a real roles done, 115 tests green; next commit 3a, then 3b RBAC). P1-T2 done (PR #6, 71b9454)
+## Current: Phase 1, P1-T3 Authorization in progress (3a done, commit fdb5ad4; 3b RBAC done, 135 tests green; next commit 3b, then 3c). P1-T2 done (PR #6, 71b9454)
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -258,7 +258,27 @@ Status:
         `FACTOR_BEARER` authority → test now ignores `FACTOR_*` (notes Q7).
   - [x] `./mvnw verify` (2026-12-13) → 115 tests, 0 failures, Spotless clean, 0 Checkstyle
         violations, BUILD SUCCESS. **3a done.**
-- [ ] Commit 3a (learner), then 3b RBAC.
+- [x] Commit 3a (learner): fdb5ad4. Notes Q8 (converter bean: what calls it) + flow map 3a update
+      came after the commit → go into the 3b commit.
+- [ ] 3b RBAC (started 2026-12-13). First ADMIN endpoint = grant a role
+      (`POST /api/v1/admin/users/{id}/roles {"role"}` → 204, idempotent; 404 NOT_FOUND unknown user;
+      400 VALIDATION_FAILED bad/missing role; 403 FORBIDDEN with ProblemDetail). Reason: P1-T4 needs a
+      way to make organizers; SPEC Phase 2 audits "role changes". First ADMIN is seeded by SQL.
+  - [x] Tests first (Claude): `RoleMatrixIntegrationTest` (3 endpoints × 4 callers = 12 cases),
+        `AdminRoleGrantIntegrationTest` (8 incl. mass assignment on register); base helper `call(...)`.
+        Compile OK; first run blocked: Docker not running (Testcontainers "no valid Docker environment").
+  - [x] Red run (Docker up): 20 run, 10 red. Admin 7/8 red (endpoint missing → Spring's 404);
+        matrix 3/12 red (USER, ORGANIZER, ADMIN on grant → 404); green guards: /users/me row,
+        JWKS row, ANONYMOUS on grant → 401 (security runs before routing), mass assignment.
+  - [ ] Build (learner): `@EnableMethodSecurity`, controller + DTO, service, 403/404/400
+        error mapping.
+    - [x] Pieces 1-5 (learner; review notes Q9, Q10: two auto-import traps, SpEL in @PreAuthorize).
+          Run without piece 6: 20 run, 16 green, 4 red, all "No string field 'code'": the 3 × 403
+          (empty body from Spring Security) and SUPERUSER (Spring's default 400 body).
+    - [x] Piece 6: AccessDeniedException → 403 FORBIDDEN, HttpMessageNotReadableException → 400.
+  - [x] `./mvnw verify` (2026-12-13) → 135 tests, 0 failures, 0 Checkstyle violations,
+        BUILD SUCCESS. **3b done.**
+- [ ] Commit 3b (learner), then 3c ownership + IDOR on "my sessions".
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock

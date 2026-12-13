@@ -5,6 +5,8 @@ import java.util.Map;
 import org.slf4j.MDC;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ProblemDetail;
+import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
@@ -31,6 +33,16 @@ class GlobalExceptionHandler {
             .toList();
     problem.setProperty("errors", errors);
     return problem;
+  }
+
+  @ExceptionHandler(AccessDeniedException.class)
+  ProblemDetail handleAccessDenied(AccessDeniedException exception) {
+    return problem(HttpStatus.FORBIDDEN, "FORBIDDEN", "You may not do this.");
+  }
+
+  @ExceptionHandler(HttpMessageNotReadableException.class)
+  ProblemDetail handleUnreadable(HttpMessageNotReadableException exception) {
+    return problem(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "The request body is invalid.");
   }
 
   /** Builds the RFC 7807 body plus our two extra fields. */
