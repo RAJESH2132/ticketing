@@ -13,7 +13,8 @@ Paths are shortened: `app/` = `apps/ticketing-app/src/main/java/com/ticketing/`,
 ```
 app/
 ├── config/                          ← app-wide setup (beans, filters, settings)
-│   ├── SecurityConfig.java          the security rules: who may call what, CSRF (1d)
+│   ├── SecurityConfig.java          the security rules: who may call what, CSRF (1d),
+│   │                                JwtAuthenticationConverter: roles claim → ROLE_* (P1-T3 3a)
 │   ├── OriginCheckFilter.java       cookie endpoints: Origin must be our frontend (1d)
 │   ├── JwtKeyConfig.java            the RSA key + JwtEncoder (sign) + JwtDecoder (verify)
 │   ├── SecurityProperties.java      settings: issuer, audience, token lifetimes, refresh cookie
@@ -28,14 +29,18 @@ app/
 └── identity/internal/               ← the identity module
     ├── api/          HTTP in/out    controllers + request/response records
     ├── application/  the logic      services + exceptions + PasswordConfig
-    ├── domain/       the data       User, UserStatus, RefreshToken (1c)
-    └── infra/        the database   UserRepository, RefreshTokenRepository (1c)
+    ├── domain/       the data       User, UserStatus, RefreshToken (1c),
+    │                                Role, UserRole (P1-T3 3a)
+    └── infra/        the database   UserRepository, RefreshTokenRepository (1c),
+                                     UserRoleRepository (P1-T3 3a)
 
 resources/
 ├── application.yml                  ticketing.security.* settings (+ refresh-token-ttl, refresh-cookie)
 ├── application-prod.yml             prod reads DB_* from env; refresh cookie secure: true
 ├── db/migration/V2__users.sql       creates the users table
-└── db/migration/V3__refresh_tokens.sql   creates refresh_tokens (1c)
+├── db/migration/V3__refresh_tokens.sql   creates refresh_tokens (1c)
+├── db/migration/V4__user_identities.sql  social identities, users.email nullable (P1-T2)
+└── db/migration/V5__user_roles.sql       user_roles (user_id, role) + backfill USER (P1-T3 3a)
 ```
 
 **The layer rule** (each layer only calls the one below it):
@@ -137,6 +142,8 @@ RegistrationService.register(email, password, displayName)      @Transactional
    ├─ User.register(email, hash, displayName, clock)   new entity: random UUID, ACTIVE, createdAt
    └─ UserRepository.saveAndFlush(user)                INSERT into users (V2__users.sql)
           └─ race: unique constraint uq_users_email fires → EmailAlreadyRegisteredException (409)
+   └─ UserRoleRepository.save(UserRole.grant(id, USER, clock))   INSERT into user_roles (P1-T3 3a)
+          same transaction: no user without a role
    │
    ▼
 RegisterController builds RegisterResponse(id, email, displayName)
@@ -148,7 +155,7 @@ RegisterController builds RegisterResponse(id, email, displayName)
 | File | Uses |
 | --- | --- |
 | `api/RegisterController` | `RegisterRequest`, `RegisterResponse`, `RegistrationService` |
-| `application/RegistrationService` | `UserRepository`, `PasswordEncoder`, `Clock`, `User`, `EmailAlreadyRegisteredException` |
+| `application/RegistrationService` | `UserRepository`, `UserRoleRepository` (3a), `PasswordEncoder`, `Clock`, `User`, `UserRole`, `EmailAlreadyRegisteredException` |
 | `domain/User` | `UserStatus`, `Clock` |
 | `infra/UserRepository` | `User`; the table from `V2__users.sql` |
 
@@ -178,7 +185,8 @@ LoginService.login(email, password, ip, userAgent)         @Transactional (write
    └─ OK → TokenService.issueAccessToken(user)
               ├─ Clock: now
               ├─ SecurityProperties: issuer, audience, accessTokenTtl (15m)
-              ├─ claims: sub=user id, iss, aud, iat, exp=now+15m, jti, roles=["USER"]
+              ├─ UserRoleRepository.findByIdUserId(id) → roles from user_roles, sorted (P1-T3 3a)
+              ├─ claims: sub=user id, iss, aud, iat, exp=now+15m, jti, roles=["ADMIN","USER"]
               └─ JwtEncoder.encode(...)   signs with the PRIVATE key (RS256, kid in header)
      → RefreshTokenService.issueForNewLogin(userId, ip, userAgent)          (1c)
               ├─ 32 bytes SecureRandom → Base64url = raw token (43 chars)
@@ -204,7 +212,7 @@ LoginController.withRefreshCookie(tokens, response)
 | --- | --- |
 | `api/LoginController` | `LoginRequest`, `LoginResponse`, `LoginService`, `SecurityProperties`, `ResponseCookie` |
 | `application/LoginService` | `UserRepository`, `PasswordEncoder`, `TokenService`, `RefreshTokenService`, `User`, `UserStatus`, `InvalidCredentialsException` |
-| `application/TokenService` | `JwtEncoder` (from `JwtKeyConfig`), `SecurityProperties`, `Clock` |
+| `application/TokenService` | `JwtEncoder` (from `JwtKeyConfig`), `SecurityProperties`, `Clock`, `UserRoleRepository` (3a) |
 | `application/RefreshTokenService` | `RefreshTokenRepository`, `RefreshToken`, `SecurityProperties`, `Clock`, `SecureRandom` |
 
 **What a token looks like:**
@@ -227,7 +235,13 @@ Spring Security (oauth2ResourceServer.jwt) calls JwtDecoder.decode(token)   [Jwt
    ├─ ② signature checked with the PUBLIC key            tampered payload → 401
    ├─ ③ JwtValidators.createDefaultWithIssuer(issuer)    expired or wrong iss → 401
    └─ ④ JwtClaimValidator("aud" contains ticketing-api)  token for another service → 401
-   │  all OK → the decoded Jwt is stored for this request
+   │  all OK →
+   ▼
+JwtAuthenticationConverter.convert(jwt)   [SecurityConfig bean, P1-T3 3a; notes p1-t3 Q8]
+   │  claim "roles": ["USER","ADMIN"] → authorities ROLE_USER, ROLE_ADMIN (+ FACTOR_BEARER)
+   │  no DB lookup: roles come from the signed token
+   │  → JwtAuthenticationToken (Jwt + authorities) stored in the SecurityContext for this request
+   │  (3b: @PreAuthorize("hasRole('ADMIN')") checks these authorities → 403 if missing)
    ▼
 MeController.me(@AuthenticationPrincipal Jwt jwt)
    │  jwt.getSubject() → user id (from the SIGNED token, not from the URL: no IDOR)
@@ -241,10 +255,87 @@ UserProfileService.get(userId)                     @Transactional(readOnly = tru
 
 | File | Uses |
 | --- | --- |
-| `config/SecurityConfig` | (Spring Security); picks up the `JwtDecoder` bean |
+| `config/SecurityConfig` | (Spring Security); picks up the `JwtDecoder` bean; defines the `JwtAuthenticationConverter` bean (3a) |
 | `config/JwtKeyConfig` → `JwtDecoder` | `RSAKey`, `SecurityProperties` |
 | `api/MeController` | `MeResponse`, `UserProfileService`, `Jwt` |
 | `application/UserProfileService` | `UserRepository`, `InvalidCredentialsException` |
+
+---
+
+## 5b. ADMIN-only: grant a role `POST /api/v1/admin/users/{userId}/roles` (P1-T3 3b)
+
+```
+Client   Authorization: Bearer eyJ...   {"role": "ORGANIZER"}
+   │
+   ▼  §5: token checked → JwtAuthenticationConverter → authorities ROLE_USER, ROLE_ADMIN
+   │     no/bad token → 401 here (even for URLs that don't exist: nothing leaks)
+   ▼
+@PreAuthorize("hasRole('ADMIN')") on AdminUserController   [needs @EnableMethodSecurity]
+   │  a PROXY in front of the controller checks the authorities BEFORE the method runs
+   │  no ROLE_ADMIN → AccessDeniedException → 403 FORBIDDEN (method body never ran)
+   ▼
+AdminUserController.grantRole(@PathVariable UUID, @Valid @RequestBody GrantRoleRequest)
+   │  "SUPERUSER" → Jackson can't make a Role → 400 VALIDATION_FAILED
+   │  {} → role null → @NotNull → 400 VALIDATION_FAILED
+   ▼
+RoleAdminService.grant(userId, role)                @Transactional
+   ├─ UserRepository.existsById → no → UserNotFoundException → 404 NOT_FOUND
+   └─ UserRoleRepository.existsById((user, role))
+         yes → nothing (idempotent; keeps the original created_at)
+         no  → save(UserRole.grant(...))  INSERT into user_roles
+   ▼
+204 No Content.  Bob's NEXT access token (login/refresh) carries the new role (≤ 15 min).
+```
+
+| File | Uses |
+| --- | --- |
+| `api/AdminUserController` | `GrantRoleRequest`, `RoleAdminService`, `@PreAuthorize` |
+| `application/RoleAdminService` | `UserRepository`, `UserRoleRepository`, `UserRole`, `Clock`, `UserNotFoundException` |
+| `web/GlobalExceptionHandler` | + `AccessDeniedException` → 403, `HttpMessageNotReadableException` → 400 |
+
+The very first ADMIN has no endpoint: it is inserted with SQL.
+
+---
+
+## 5c. My sessions: `GET` / `DELETE /api/v1/users/me/sessions` (P1-T3 3c, ADR-008)
+
+A session = one refresh-token family = one login on one device. Its id = `family_id`.
+
+```
+Client   Authorization: Bearer eyJ...
+   │
+   ▼  §5: token checked → caller authenticated (any role; no token → 401)
+MySessionsController            me = UUID(jwt.getSubject())   ← from the SIGNED token, never the URL
+   │
+   ├─ GET  → SessionService.list(me)                         @Transactional(readOnly = true)
+   │          └─ RefreshTokenRepository.findActiveSessions(me, now)
+   │               one row per family: the head (replaced_by IS NULL), not revoked, not expired;
+   │               startedAt = MIN(created_at) of the family (subquery, no N+1)
+   │               → SessionRow (infra/, built by SELECT new; not an entity)
+   │          → SessionResponse per row → 200 {"items": [{id, userAgent, ip, startedAt, lastUsedAt}]}
+   │            (never a token, hash or user id)
+   │
+   └─ DELETE /{sessionId} → SessionService.revoke(me, sessionId)       @Transactional
+              └─ RefreshTokenRepository.revokeFamilyOfUser(sessionId, me, now)
+                   UPDATE ... SET revoked_at = now
+                   WHERE family_id = :sessionId AND user_id = :me AND revoked_at IS NULL
+              rows changed ≥ 1 → 204          (that device's next refresh → 401)
+              rows changed = 0 → SessionNotFoundException → 404 NOT_FOUND
+                   = not mine OR doesn't exist OR already revoked: ONE path, ONE answer (no IDOR,
+                     no enumeration). /sessions/not-a-uuid → 400 VALIDATION_FAILED
+```
+
+Logout (§6c) still uses `revokeFamily(familyId)` without an owner check: safe THERE because the
+family comes from the caller's own refresh cookie, never from an id in the URL.
+
+Stateless price: the revoked device's current access token works until its `exp` (≤ 15 min).
+
+| File | Uses |
+| --- | --- |
+| `api/MySessionsController` | `SessionService`, `SessionResponse`, `SessionsResponse`, `Jwt` |
+| `application/SessionService` | `RefreshTokenRepository`, `SessionRow`, `Clock`, `SessionNotFoundException` |
+| `infra/RefreshTokenRepository` | + `findActiveSessions`, `revokeFamilyOfUser` |
+| `web/GlobalExceptionHandler` | + `MethodArgumentTypeMismatchException` → 400 |
 
 ---
 
@@ -400,12 +491,17 @@ any service/controller throws an ApiException subclass
    │   EmailAlreadyRegisteredException  → 409 EMAIL_TAKEN
    │   InvalidCredentialsException      → 401 UNAUTHENTICATED
    │   InvalidRefreshTokenException     → 401 UNAUTHENTICATED "Please log in again." (1c)
+   │   UserNotFoundException            → 404 NOT_FOUND (P1-T3 3b)
    ▼
 GlobalExceptionHandler (web/)
    └─ ProblemDetail JSON: {status, title, detail, code, traceId (= X-Request-Id)}
 
 invalid request body (@Valid fails) → MethodArgumentNotValidException
    └─ GlobalExceptionHandler → 400 VALIDATION_FAILED + errors[{field, message}]
+unreadable body (broken JSON, "role": "SUPERUSER") → HttpMessageNotReadableException (3b)
+   └─ GlobalExceptionHandler → 400 VALIDATION_FAILED
+@PreAuthorize says no → AccessDeniedException (3b)
+   └─ GlobalExceptionHandler → 403 FORBIDDEN "You may not do this." (never says WHICH role)
 
 no/bad token → Spring Security answers 401 itself, BEFORE any controller
 wrong/missing Origin or CSRF header on refresh/logout → 403, BEFORE any controller (1d)
@@ -431,7 +527,11 @@ wrong/missing Origin or CSRF header on refresh/logout → 403, BEFORE any contro
 | Linking (ADR-007): verified email → link to existing user (case-insensitive, user data untouched), Google + Microsoft → one user; unverified → separate user with NULL email (takeover blocked); no email; display-name fallback and cut | `identity/SocialAccountLinkingIntegrationTest` (P1-T2 2b) |
 | Failures end cleanly: tampered state, failed attempt ends the session, replayed callback, cancel at provider, LOCKED user (link rolled back), returning user now LOCKED → error page, no `rt` | `identity/SocialLoginFailureIntegrationTest` (P1-T2 2c) |
 | Microsoft multi-tenant issuer: shape, host, v2, tenant == tid; Spring checks kept | `identity/internal/infra/MicrosoftIssuerValidatorTest` (P1-T2 2c, unit) |
-| Tables exist, migrations 1 to 4 applied | `FlywayMigrationIntegrationTest` |
+| Roles: USER on register / social create (not twice on link), CHECK + PK on `user_roles`, real roles in the token, new role only in the next token (refresh), claim → `ROLE_*` authorities | `identity/UserRolesIntegrationTest` (P1-T3 3a) |
+| Role matrix: ANONYMOUS / USER / ORGANIZER / ADMIN × `/users/me`, admin grant, JWKS → 401/403/200/204 (+ `FORBIDDEN` code) | `identity/RoleMatrixIntegrationTest` (P1-T3 3b) |
+| Admin grant: 204, idempotent, next token has the role, USER → 403 and nothing changes, unknown user 404, bad/missing role 400; mass assignment on register ignored | `identity/AdminRoleGrantIntegrationTest` (P1-T3 3b) |
+| My sessions: only mine listed, no tokens/hashes, one entry per login, logged-out hidden; revoke mine → that device 401, others fine; IDOR: someone else's id → 404 and they stay logged in, identical to a random id; already revoked 404; non-UUID 400 (+ 2 matrix rows) | `identity/MySessionsIntegrationTest` (P1-T3 3c) |
+| Tables exist, migrations 1 to 5 applied | `FlywayMigrationIntegrationTest` |
 | bcrypt cost measurement | `identity/BcryptCostDrillTest` |
 
 ---
@@ -447,3 +547,6 @@ wrong/missing Origin or CSRF header on refresh/logout → 403, BEFORE any contro
 | 2026-12-11 | P1-T2 2b | §6d: SocialLoginService now links on a verified email; new test row for linking rules in §8 |
 | 2026-12-11 | P1-T2 2c-1 | §6d: own failure handler (invalidates session), status check on social login; new failure test row in §8 |
 | 2026-12-11 | P1-T2 2c-2 | §6d: ID-token validation row (Microsoft issuer shape + tid); new unit-test row in §8 |
+| 2026-12-13 | P1-T3 3a | §0: Role, UserRole, UserRoleRepository, V4 + V5; §3 register grants USER; §4 TokenService reads real roles; §5 new JwtAuthenticationConverter step (roles → ROLE_*); §8 roles test row, migrations 1 to 5 |
+| 2026-12-13 | P1-T3 3b | New §5b admin grant flow (@PreAuthorize proxy, idempotent grant); §7 404 NOT_FOUND, 403 FORBIDDEN, unreadable body 400; §8 matrix + admin grant rows |
+| 2026-12-13 | P1-T3 3c | New §5c my sessions (owner in the WHERE → 0 rows → 404; SessionRow projection); §8 sessions row |

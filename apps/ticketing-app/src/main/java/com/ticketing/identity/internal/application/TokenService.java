@@ -2,6 +2,7 @@ package com.ticketing.identity.internal.application;
 
 import com.ticketing.config.SecurityProperties;
 import com.ticketing.identity.internal.domain.User;
+import com.ticketing.identity.internal.infra.UserRoleRepository;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
@@ -19,15 +20,26 @@ public class TokenService {
   private final JwtEncoder jwtEncoder;
   private final SecurityProperties security;
   private final Clock clock;
+  private final UserRoleRepository userRoles;
 
-  public TokenService(JwtEncoder jwtEncoder, SecurityProperties security, Clock clock) {
+  public TokenService(
+      JwtEncoder jwtEncoder,
+      SecurityProperties security,
+      Clock clock,
+      UserRoleRepository userRoles) {
     this.jwtEncoder = jwtEncoder;
     this.security = security;
     this.clock = clock;
+    this.userRoles = userRoles;
   }
 
   public String issueAccessToken(User user) {
     Instant now = Instant.now(clock);
+    List<String> roles =
+        userRoles.findByIdUserId(user.getId()).stream()
+            .map(userRole -> userRole.getRole().name())
+            .sorted()
+            .toList();
     JwtClaimsSet claims =
         JwtClaimsSet.builder()
             .issuer(security.issuer())
@@ -36,7 +48,7 @@ public class TokenService {
             .issuedAt(now)
             .expiresAt(now.plus(security.accessTokenTtl()))
             .id(UUID.randomUUID().toString()) // jti: unique token id
-            .claim("roles", List.of("USER"))
+            .claim("roles", roles)
             .build();
     JwsHeader header = JwsHeader.with(SignatureAlgorithm.RS256).build();
     return jwtEncoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();

@@ -72,6 +72,31 @@ public abstract class PostgresIntegrationTest {
     return http.send(request, HttpResponse.BodyHandlers.ofString());
   }
 
+  /**
+   * Any HTTP method (P1-T3 role matrix). accessToken null = anonymous (no Authorization header);
+   * json null = no body; extra headers as name/value pairs, e.g. ("User-Agent", "Phone").
+   */
+  protected HttpResponse<String> call(
+      String method, String path, String accessToken, String json, String... headers)
+      throws IOException, InterruptedException {
+    HttpRequest.Builder builder = request(path);
+    if (headers.length > 0) {
+      builder.headers(headers);
+    }
+    if (accessToken != null) {
+      builder.header("Authorization", "Bearer " + accessToken);
+    }
+    if (json != null) {
+      builder.header("Content-Type", "application/json");
+    }
+    builder.method(
+        method,
+        json == null
+            ? HttpRequest.BodyPublishers.noBody()
+            : HttpRequest.BodyPublishers.ofString(json));
+    return http.send(builder.build(), HttpResponse.BodyHandlers.ofString());
+  }
+
   /** Reads one string field from a flat JSON body, e.g. jsonField(body, "accessToken"). */
   protected static String jsonField(String json, String field) {
     java.util.regex.Matcher matcher =

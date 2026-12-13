@@ -1,11 +1,14 @@
 package com.ticketing.identity.internal.application;
 
 import com.ticketing.identity.internal.domain.Provider;
+import com.ticketing.identity.internal.domain.Role;
 import com.ticketing.identity.internal.domain.User;
 import com.ticketing.identity.internal.domain.UserIdentity;
+import com.ticketing.identity.internal.domain.UserRole;
 import com.ticketing.identity.internal.domain.UserStatus;
 import com.ticketing.identity.internal.infra.UserIdentityRepository;
 import com.ticketing.identity.internal.infra.UserRepository;
+import com.ticketing.identity.internal.infra.UserRoleRepository;
 import java.time.Clock;
 import java.util.Optional;
 import org.springframework.stereotype.Service;
@@ -17,16 +20,19 @@ public class SocialLoginService {
       Provider provider, String subject, String email, boolean emailVerified, String displayName) {}
 
   private final UserRepository users;
+  private final UserRoleRepository userRoles;
   private final UserIdentityRepository identities;
   private final RefreshTokenService refreshTokens;
   private final Clock clock;
 
   public SocialLoginService(
       UserRepository users,
+      UserRoleRepository userRoles,
       UserIdentityRepository identities,
       RefreshTokenService refreshTokens,
       Clock clock) {
     this.users = users;
+    this.userRoles = userRoles;
     this.identities = identities;
     this.refreshTokens = refreshTokens;
     this.clock = clock;
@@ -58,6 +64,7 @@ public class SocialLoginService {
           users.save(
               User.registerSocial(
                   verifiedEmailOrNull, displayNameFrom(profile.displayName()), clock));
+      userRoles.save(UserRole.grant(user.getId(), Role.USER, clock));
     }
 
     identities.save(
