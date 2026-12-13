@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 1, P1-T1 done (PR #5, 9e6fa73); next P1-T2 Google and Microsoft login
+## Current: Phase 1, P1-T3 Authorization in progress (3a real roles done, 115 tests green; next commit 3a, then 3b RBAC). P1-T2 done (PR #6, 71b9454)
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -182,7 +182,7 @@ Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers give
   - [x] Quiz answered by the learner: Q1, Q2 partial, Q3 not yet → review queue (notes Q31)
   - [x] Commit, push, PR #5 squash-merged into main as 9e6fa73 (2026-12-10). **P1-T1 done.**
 
-### P1-T2 Google and Microsoft login (next, branch `phase1/social-login`)
+### P1-T2 Google and Microsoft login (DONE, PR #6, 71b9454)
 
 - [x] Explain + 2 check questions (both correct; notes Q1)
 - [x] Cards `oauth2-oidc-pkce.md`, `account-linking.md`: section 1
@@ -210,18 +210,66 @@ Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers give
 - [x] 2d break-it: 1 provider down (1a browser fails, app fine; 1c app refuses to start: issuer discovery), 2 tampered state → error page, 3 stolen code via redirect_uri → refused in attacker browser (state) and same browser (token endpoint redirect_uri binding; PKCE probe), 4 takeover → separate user with NULL email, verified → link. Drills 1-2 learner, 3-4 Claude on request. Notes Q28 (2026-12-11)
 - [x] Cards `oauth2-oidc-pkce.md` and `account-linking.md` sections 2-7 complete (2026-12-11)
 - [x] Quiz (5 questions folding in the 10 open check questions): answered by Claude on request, notes Q29; all 5 added to review-queue (2026-12-11)
-- [ ] Close: `./mvnw verify`, commit, push, PR, squash merge (learner)
+- [x] Commit, push, PR #6 squash-merged into main as 71b9454 (2026-12-11). **P1-T2 done.**
+- Open (optional, SPEC "Accept"): one manual login with a REAL Google or Microsoft account (free app registration); not done yet.
 - Decision 2026-12-10: GitHub login NOT now (learner: "leave GitHub for now"); design fits it later
   (plain OAuth2, numeric id as subject, /user/emails for verification; notes Q14)
 - Note: SPEC "Accept" wants one manual login with real Google/Microsoft accounts (free app
   registrations in Google Cloud and Microsoft Entra); local dev and tests use mock-oauth2-server.
   Ask the learner when we get there.
 
+### P1-T3 Authorization (CURRENT, branch `phase1/authorization`)
+
+Plan (4 parts, ~3-4 sessions; agreed with the learner 2026-12-11):
+- 3a real roles: migration `user_roles` (SPEC 5: user_id, role USER/ORGANIZER/ADMIN, PK both);
+  new users get USER; `TokenService` puts the REAL roles in the `roles` claim (today hard-coded
+  `List.of("USER")`, TokenService line ~39); map claim → `ROLE_*` authorities (JwtAuthenticationConverter).
+- 3b RBAC: `@EnableMethodSecurity` + `@PreAuthorize`; a first ADMIN-only endpoint (e.g. lock a user
+  / change roles); parameterized role-by-endpoint matrix test (anonymous/USER/ORGANIZER/ADMIN ×
+  endpoints → 401/403/200); roles never bindable from request bodies (mass assignment).
+- 3c ownership + IDOR: ownership in the application layer (`findByIdAndOwnerId` → else 404, not
+  403); "my sessions" feature on refresh-token families: list `/users/me/sessions`, revoke one
+  `/users/me/sessions/{id}`; someone else's id → 404.
+- 3d break-it (change an id → 404; remove a check → test red; role escalation via body), card
+  `rbac-and-ownership`, quiz, PR.
+
+Status:
+- [x] Step 1 EXPLAIN given (2026-12-13): authn vs authz, RBAC vs ownership (hotel analogy), IDOR,
+      401 vs 403 vs 404, roles in JWT (role change effective after ≤ 15 min).
+- [x] 2 check questions answered by the learner after reading the study notes: both correct
+      (notes Q1; tip: use the word "enumeration").
+- [x] Decision (learner: "go with what you recommend"): option A, IDOR proven on "my sessions"
+      in P1-T3; P1-T4/P1-T7 add events/bookings to the same matrix + their IDOR tests → ADR-008.
+- [x] Step 2 CARD: `docs/playbook/rbac-and-ownership.md` section 1.
+- [x] 3a tests first (Claude, 2026-12-13): `UserRolesIntegrationTest` (9: USER on register, USER on
+      social create, no second USER on social link, CHECK unknown role, PK duplicate, real roles in
+      token, new role only in the next token via refresh, claim → ROLE_* authorities, no claim →
+      none); Flyway test expects 1-5. Red as expected: 9/9 + Flyway red (`user_roles` missing,
+      no `JwtAuthenticationConverter` bean); LoginIntegrationTest 8/8 still green.
+- [ ] 3a build (learner): V5 migration → roles on new users → TokenService real roles → converter.
+  - [x] Step 1 V5 `user_roles` (learner; Claude filled PK, quoted CHECK values, backfill; added
+        `created_at` on request, notes Q4). Flyway + unknown-role test green.
+  - [x] Step 2 (option A, notes Q5): `Role`, `UserRole` (@EmbeddedId record), `UserRoleRepository`,
+        USER granted in `RegistrationService` and the social create branch (learner).
+        10 run: 6 green, 4 red as expected (token ×2, converter ×2). Spotless not yet applied.
+  - [x] Step 3 `TokenService` reads roles from `user_roles` (learner; tip: `name()` over `toString()`).
+  - [x] Step 4 `JwtAuthenticationConverter` bean in SecurityConfig (claim `roles`, prefix `ROLE_`).
+        Red first: learner prefix `"ROLE"` → `ROLEUSER`; test also hit Spring Security 7's
+        `FACTOR_BEARER` authority → test now ignores `FACTOR_*` (notes Q7).
+  - [x] `./mvnw verify` (2026-12-13) → 115 tests, 0 failures, Spotless clean, 0 Checkstyle
+        violations, BUILD SUCCESS. **3a done.**
+- [ ] Commit 3a (learner), then 3b RBAC.
+
+Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
+(Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock
+verified in the browser on 2026-12-13. Not SPEC P1-T11 (that stays `frontend/` in the repo).
+
 ### Next, in order
 
 1. (done) P0-T5 PR #4 squash-merged as 1f0d05e; merge was blocked while `build` ran (ruleset works).
-2. Phase 1: start P1-T1 Local authentication on branch `phase1/local-auth`, only when the learner says so.
-3. Learner: self-checks in both guides; re-answer the review-queue questions in a day or two.
+2. (done) P1-T1 PR #5 (9e6fa73), P1-T2 PR #6 (71b9454).
+3. Now: P1-T3 (see the section above). Branch: `git switch main && git pull && git switch -c phase1/authorization` (if not done yet).
+4. Learner: re-answer the review-queue questions (5 new P1-T2 rows) in a day or two.
 
 ### Resume prompt
 
