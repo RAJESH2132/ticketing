@@ -10,6 +10,7 @@ import org.springframework.security.access.AccessDeniedException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 
 /** The one place where exceptions become HTTP error responses (SPEC 7.1). */
 @RestControllerAdvice
@@ -43,6 +44,13 @@ class GlobalExceptionHandler {
   @ExceptionHandler(HttpMessageNotReadableException.class)
   ProblemDetail handleUnreadable(HttpMessageNotReadableException exception) {
     return problem(HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "The request body is invalid.");
+  }
+
+  /** A path value of the wrong type, e.g. /sessions/not-a-uuid. */
+  @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+  ProblemDetail handleTypeMismatch(MethodArgumentTypeMismatchException exception) {
+    return problem(
+        HttpStatus.BAD_REQUEST, "VALIDATION_FAILED", "A value in the URL has the wrong format.");
   }
 
   /** Builds the RFC 7807 body plus our two extra fields. */

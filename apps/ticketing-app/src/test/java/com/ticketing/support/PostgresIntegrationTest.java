@@ -74,11 +74,15 @@ public abstract class PostgresIntegrationTest {
 
   /**
    * Any HTTP method (P1-T3 role matrix). accessToken null = anonymous (no Authorization header);
-   * json null = no body.
+   * json null = no body; extra headers as name/value pairs, e.g. ("User-Agent", "Phone").
    */
-  protected HttpResponse<String> call(String method, String path, String accessToken, String json)
+  protected HttpResponse<String> call(
+      String method, String path, String accessToken, String json, String... headers)
       throws IOException, InterruptedException {
     HttpRequest.Builder builder = request(path);
+    if (headers.length > 0) {
+      builder.headers(headers);
+    }
     if (accessToken != null) {
       builder.header("Authorization", "Bearer " + accessToken);
     }

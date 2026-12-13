@@ -23,7 +23,7 @@ import org.springframework.jdbc.core.JdbcTemplate;
  *
  * <p>401 = we don't know you; 403 = we know you, your role may not; 2xx = allowed.
  */
-@TestInstance(TestInstance.Lifecycle.PER_CLASS) // one set of users + tokens for all 12 cases
+@TestInstance(TestInstance.Lifecycle.PER_CLASS) // one set of users + tokens for all cases
 class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
 
   private static final String PASSWORD = "correct horse battery";
@@ -39,7 +39,10 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
   enum Endpoint {
     MY_PROFILE("GET", "/api/v1/users/me", null),
     GRANT_ROLE("POST", "/api/v1/admin/users/{target}/roles", "{\"role\": \"ORGANIZER\"}"),
-    JWKS("GET", "/.well-known/jwks.json", null);
+    JWKS("GET", "/.well-known/jwks.json", null),
+    MY_SESSIONS("GET", "/api/v1/users/me/sessions", null),
+    // {random}: an id nobody owns → every logged-in caller gets 404, whatever the role (3c)
+    REVOKE_SESSION("DELETE", "/api/v1/users/me/sessions/{random}", null);
 
     final String method;
     final String path;
@@ -67,7 +70,9 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
             //  endpoint              ANONYMOUS  USER  ORGANIZER  ADMIN
             row(Endpoint.MY_PROFILE, 401, 200, 200, 200),
             row(Endpoint.GRANT_ROLE, 401, 403, 403, 204),
-            row(Endpoint.JWKS, 200, 200, 200, 200))
+            row(Endpoint.JWKS, 200, 200, 200, 200),
+            row(Endpoint.MY_SESSIONS, 401, 200, 200, 200),
+            row(Endpoint.REVOKE_SESSION, 401, 404, 404, 404))
         .flatMap(rows -> rows);
   }
 
@@ -91,13 +96,20 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
     HttpResponse<String> response =
         call(
             endpoint.method,
-            endpoint.path.replace("{target}", targetUserId),
+            endpoint
+                .path
+                .replace("{target}", targetUserId)
+                .replace("{random}", UUID.randomUUID().toString()),
             tokens.get(caller), // null for ANONYMOUS
             endpoint.body);
 
     assertThat(response.statusCode()).as(response.body()).isEqualTo(expectedStatus);
     if (expectedStatus == 403) {
       assertThat(jsonField(response.body(), "code")).isEqualTo("FORBIDDEN"); // SPEC 7.1
+    }
+    if (expectedStatus == 404) {
+      // OUR 404 (ownership), not Spring's "no such URL" 404, which has no code
+      assertThat(jsonField(response.body(), "code")).isEqualTo("NOT_FOUND");
     }
   }
 

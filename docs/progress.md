@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 1, P1-T3 Authorization in progress (3a done, commit fdb5ad4; 3b RBAC done, 135 tests green; next commit 3b, then 3c). P1-T2 done (PR #6, 71b9454)
+## Current: Phase 1, P1-T3 Authorization in progress (3a fdb5ad4, 3b 2b98269 done; 3c my-sessions done, 152 tests green; next commit 3c, then 3d). P1-T2 done (PR #6, 71b9454)
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -278,7 +278,24 @@ Status:
     - [x] Piece 6: AccessDeniedException → 403 FORBIDDEN, HttpMessageNotReadableException → 400.
   - [x] `./mvnw verify` (2026-12-13) → 135 tests, 0 failures, 0 Checkstyle violations,
         BUILD SUCCESS. **3b done.**
-- [ ] Commit 3b (learner), then 3c ownership + IDOR on "my sessions".
+- [x] Commit 3b (learner): 2b98269.
+- [ ] 3c ownership + IDOR on "my sessions" (started 2026-12-13)
+  - [x] Explain (notes Q11: session = refresh-token family; owner in the WHERE → 0 rows → 404)
+        + 2 check questions (both partial → review queue; notes Q12)
+  - [x] Tests first (Claude): `MySessionsIntegrationTest` (9: list only mine, no tokens/hashes,
+        one entry per login after refresh, logged-out not listed, revoke mine → that device 401 +
+        other device 200, already revoked → 404, IDOR Bob's id → 404 + Bob still logged in,
+        Bob's id vs random id identical, non-UUID → 400 VALIDATION_FAILED); matrix + MY_SESSIONS
+        (401/200/200/200) and REVOKE_SESSION random id (401/404/404/404); `call(...)` takes headers.
+        Red run (2026-12-13): sessions 8/9 red, matrix 6/20 red. Test fix (Claude): matrix 404 rows
+        passed against the MISSING endpoint (Spring's 404) → matrix now also requires code
+        NOT_FOUND on 404s. "Never expose tokens" green trivially until the list exists.
+  - [x] Build: learner wrote pieces 1, 2, 6 in part; asked Claude to check and fill the rest
+        (notes Q13). Two skeleton bugs of Claude's found by the run: `--` in JPQL, nested
+        `SessionRow` (binary name `$`) → own file `infra/SessionRow.java`.
+  - [x] `./mvnw verify` (2026-12-13) → 152 tests, 0 failures, 0 Checkstyle violations,
+        BUILD SUCCESS. **3c done.**
+- [ ] Commit 3c (learner), then 3d: break-it drills, card sections 2-7, quiz, PR.
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock

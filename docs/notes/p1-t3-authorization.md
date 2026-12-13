@@ -231,3 +231,96 @@ Review: piece 3 fixed (`NOT_FOUND`). Piece 4 logic correct. Piece 5 two bugs:
 2. `import io.swagger.v3.oas.annotations.parameters.RequestBody` (OpenAPI documentation annotation)
    → `org.springframework.web.bind.annotation.RequestBody`. With the Swagger one Spring does not
    read the body at all. Second auto-import trap after `javax.management.relation.Role` (Q9).
+
+## Q11. Part 3c before coding: what, why, how (2026-12-13)
+
+**What:** "my sessions" = the list of devices where I am logged in, and a button to log one out
+("Log out my phone"). Like Google's "Your devices" page.
+
+**Why (two reasons):**
+1. Real feature: a lost phone or a shared computer must be logged out remotely.
+2. Teaching vehicle (ADR-008): the first endpoint where a caller sends the id of an OBJECT that
+   belongs to someone → the place to prove ownership checks and IDOR protection (404, not 403).
+
+**A session already exists in our data:** one login = one refresh-token **family** (1c).
+
+| refresh_tokens column | Session meaning |
+| --- | --- |
+| `family_id` | the session id (UUID: random, not guessable; never a 1, 2, 3 counter, SPEC 0.6) |
+| `user_id` | the OWNER of the session |
+| `user_agent`, `ip` | which device / browser, from where |
+| first `created_at` in the family | when I logged in there |
+| latest `created_at` | last activity (each refresh = new row in the family) |
+| `revoked_at` | NULL = alive; set = logged out (logout, reuse detection, or 3c) |
+
+A session is **active** when its newest token is not revoked and not expired.
+
+**Endpoints:**
+
+| Endpoint | Result |
+| --- | --- |
+| `GET /api/v1/users/me/sessions` | my active sessions only: id, device, ip, started, last used |
+| `DELETE /api/v1/users/me/sessions/{id}` | my session → revoke the whole family → 204 |
+| same, someone else's id | **404 NOT_FOUND**, their session untouched |
+| same, an id that does not exist | **404 NOT_FOUND**, identical response |
+
+**How the ownership check works (the core of 3c):**
+
+```
+WRONG (IDOR):  revokeFamily(familyId)                         ← whose? never asked
+FRAGILE:       load family → if (owner != me) throw 403/404   ← easy to forget, 2 code paths
+RIGHT:         UPDATE refresh_tokens SET revoked_at = now
+               WHERE family_id = :id AND user_id = :me AND revoked_at IS NULL
+               → 0 rows changed → 404
+```
+
+The owner is part of the QUERY, so "not yours" and "does not exist" are the same result (0 rows)
+by construction: one code path, one response, nothing to forget, nothing to enumerate.
+`me` comes from the signed token (`sub`), never from the URL or body: the URL says `/me/`.
+
+**Where:** in the application layer (service + repository), SPEC 7.4, not in the controller:
+every caller of the service is protected, not only this endpoint.
+
+**Trade-off (again stateless):** revoking a session stops its refresh token at once, but that
+device's current access token keeps working until it expires (≤ 15 min).
+
+**Out of scope (could add later):** marking "this device" in the list (needs the family id in the
+access token, e.g. a `sid` claim); "log out all other devices".
+
+## Q12. 3c check questions (2026-12-13)
+
+1. Why do "Bob's session" and "a session that doesn't exist" give exactly the same response?
+   Learner: "so the user cannot find out whether another user's session exists; they can only
+   revoke their own". **Partial**: why it matters (no enumeration) is right; missing the HOW:
+   the owner is part of the query (`WHERE family_id = ? AND user_id = me`), so both cases match
+   0 rows → the same single code path → the same 404. Not two branches that happen to agree.
+2. Session revoked 10:00, access token issued 9:55: until when? Learner: "10:10". **Correct
+   time**; missing the why: access tokens are checked only by signature + `exp` (15 min TTL), with
+   no database lookup per request, so the server has nothing to consult; revocation only stops
+   the REFRESH token. Fix options if 15 min is too long: shorter TTL, or a deny-list of `jti` /
+   session ids (costs a lookup per request = no longer fully stateless).
+Both → review queue.
+
+## Q13. 3c build: learner confused, asked Claude to check and fill (2026-12-13)
+
+Filled/fixed by Claude:
+
+| Piece | Found | Fix |
+| --- | --- | --- |
+| 1 repository | blanks `IS ____`, `:____`; `--` comments inside the JPQL (Claude's skeleton) | `IS NULL`, `IS NULL`, `:userId`; comments moved to Javadoc: JPQL/HQL is not SQL, `--` is not reliable there |
+| 1 `SessionRow` | nested record in the repository (Claude's skeleton) → startup failed: `Could not resolve class '...RefreshTokenRepository.SessionRow' named for instantiation` | own file `infra/SessionRow.java`. A nested class's real (binary) name is `RefreshTokenRepository$SessionRow`; `SELECT new` looks the class up by name |
+| 2 exception | correct | – |
+| 3 service | injected `RefreshTokenService` (has no such queries), no constructor, `revoke` unfinished | inject `RefreshTokenRepository`; constructor; `changed == 0` → `SessionNotFoundException` |
+| 4 DTOs, 5 controller | missing | written as in the skeleton |
+| 6 handler | code `"BAD_REQUEST"` | `"VALIDATION_FAILED"` (SPEC 7.1 has no BAD_REQUEST code) |
+
+Result: `./mvnw verify` → 152 tests, 0 failures, 0 Checkstyle violations, BUILD SUCCESS.
+
+The whole 3c flow in five steps:
+1. `GET /users/me/sessions` → controller takes **me** from the token's `sub`.
+2. Service asks the repository: my families whose newest token (head: `replaced_by IS NULL`) is
+   not revoked and not expired → one `SessionRow` per login (start time via subquery).
+3. Controller maps rows to `SessionResponse` (no token, no hash, no user id) → `{"items": [...]}`.
+4. `DELETE /users/me/sessions/{id}` → ONE UPDATE with `family_id = id AND user_id = me`.
+5. Rows changed: 1+ → 204; 0 → `SessionNotFoundException` → 404 NOT_FOUND (not mine or not
+   there: same path, same answer).
