@@ -42,7 +42,17 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
     JWKS("GET", "/.well-known/jwks.json", null),
     MY_SESSIONS("GET", "/api/v1/users/me/sessions", null),
     // {random}: an id nobody owns → every logged-in caller gets 404, whatever the role (3c)
-    REVOKE_SESSION("DELETE", "/api/v1/users/me/sessions/{random}", null);
+    REVOKE_SESSION("DELETE", "/api/v1/users/me/sessions/{random}", null),
+    // P1-T4 4a: catalog
+    LIST_VENUES("GET", "/api/v1/venues", null),
+    CREATE_VENUE(
+        "POST",
+        "/api/v1/venues",
+        """
+        {"name": "Matrix Hall", "city": "Pune", "address": "1 Main Road",
+         "timezone": "Asia/Kolkata",
+         "sections": [{"name": "Stalls", "rowCount": 2, "seatsPerRow": 3, "priceTier": "STANDARD"}]}
+        """);
 
     final String method;
     final String path;
@@ -72,7 +82,9 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
             row(Endpoint.GRANT_ROLE, 401, 403, 403, 204),
             row(Endpoint.JWKS, 200, 200, 200, 200),
             row(Endpoint.MY_SESSIONS, 401, 200, 200, 200),
-            row(Endpoint.REVOKE_SESSION, 401, 404, 404, 404))
+            row(Endpoint.REVOKE_SESSION, 401, 404, 404, 404),
+            row(Endpoint.LIST_VENUES, 200, 200, 200, 200),
+            row(Endpoint.CREATE_VENUE, 401, 403, 201, 201))
         .flatMap(rows -> rows);
   }
 

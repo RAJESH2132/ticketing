@@ -29,3 +29,5 @@ Decisions live in [`../adr/`](../adr/); learning questions in [`../notes/`](../n
 | [oauth2-oidc-pkce](oauth2-oidc-pkce.md) | P1-T2 | Google/Microsoft login: authorization code, PKCE, state, nonce |
 | [account-linking](account-linking.md) | P1-T2 | Identity = (provider, subject); link only on a verified email |
 | [rbac-and-ownership](rbac-and-ownership.md) | P1-T3 | Roles, method security, ownership checks, IDOR, 401/403/404 |
+| [jpa-entity-lifecycle](jpa-entity-lifecycle.md) | P1-T4 | Entity states, cascade, orphan removal, owning side (in progress) |
+| [batch-inserts](batch-inserts.md) | P1-T4 | JDBC batching, why IDENTITY ids defeat it (in progress) |
