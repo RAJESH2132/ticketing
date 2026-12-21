@@ -370,8 +370,15 @@ Status:
           ADMIN only → ORGANIZER+ADMIN, `@Validated` → `@Valid`, class-name case, blanks, GET
           matcher placed before the auth matchers' `.permitAll()`. Check without Docker:
           compiles, unit + architecture tests 15/15, Checkstyle 0. Detailed notes Q10.
-    - [ ] Full `./mvnw spotless:apply verify` with Docker on (learner), then the learner
-          commits 4a.
+    - [x] Full verify (learner, 2026-12-20): surefire reports 188 run, 0 failures, 0 errors
+          (VenueIntegrationTest 18/18, RoleMatrixIntegrationTest 28/28). Commit 52c1050
+          (learner). **Part 4a done.**
+- [x] Diagrams (2026-12-21, learner's request): `docs/diagrams/data-model.html` (ER of V1-V6,
+      entity class diagram, catalog layer diagram, planned P1-T4 tables, changelog). Kept up
+      to date after every part that changes tables, entities or relationships.
+- [ ] 4b events (next): V7 `events`; create/update (ORGANIZER owner or ADMIN, If-Match +
+      `@Version`); state machine DRAFT -> PUBLISHED -> CANCELLED (illegal → domain exception,
+      unit-tested); matrix rows + IDOR test (ADR-008: organizer A edits B's event → 404).
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock

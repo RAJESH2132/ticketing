@@ -551,3 +551,52 @@ must stay LAST.
   only."
 - "Controllers stay thin: validate, map to a command, call the use case, map the result. The
   transaction lives in the application service."
+
+## Q11. What is this phase about, and where does P1-T4 fit? (2026-12-21)
+
+**The product:** an event ticket booking platform (pick a concert, choose seats, pay, get a
+ticket). Goal (SPEC 0.1): working code AND a learner who can explain it in an interview.
+
+**Phases:** 0 Foundation (done) → **1 Monolith Core (now)** → 2 Hardening → 3 Asynchronous flows
+(Kafka, outbox, sagas) → 4 Distribution (services, Kubernetes) → 5 Proof and polish.
+Phase 1 in one line: correctness first, speed later; never sell the same seat twice.
+
+**Phase 1 follows the user's journey:**
+
+```
+ORGANIZER side                                     BUYER side
+T1-T3  login, roles, who may do what   (done)
+T4     CATALOG WRITE: venue → event → show → seats   ← now
+                                                   T5 browse/search events
+                                                   T6 seat map of a show
+                                                   T7 book seats (concurrency ladder)
+                                                   T8 pay, confirm, cancel
+                                                   T9 safe retries (idempotency)
+T10 error format · T11 small React UI · T12 operations basics
+```
+
+Analogy: T1-T3 = doors and keys; T4 = the shop shelves (what exists to be sold); T5-T8 = the
+customers shopping. Nothing can be booked until T4 has created the seats.
+
+**P1-T4 parts:**
+
+| Part | Builds | Real-world meaning |
+| --- | --- | --- |
+| 4a (done, 52c1050) | venues + sections | "City Hall: Stalls 10x20, Balcony 5x12" |
+| 4b (next) | events + state machine | "Coldplay Live" by organizer A: DRAFT → PUBLISHED → CANCELLED |
+| 4c | shows + pricing + seats | "Coldplay at City Hall, 20 Jan 8 pm" → all 260 `show_seats` rows in one transaction |
+| 4d | batching drill + finish | 10,000 seats with and without JDBC batching; cards, quiz, PR |
+
+```
+Venue (4a) ──┐
+             ├──► Show (4c) ──► show_seats (one row per real seat, AVAILABLE)
+Event (4b) ──┘       └── show_pricing per tier                │
+                                                              └──► booked in T7 (HELD → BOOKED)
+```
+
+Event = WHAT, venue = WHERE, show = WHEN (one event, one venue, one time; an event can have many
+shows).
+
+**What T4 teaches:** entity lifecycle, cascade/orphan removal/owning side (4a); state machine,
+optimistic locking with `@Version` + `If-Match`, ownership/IDOR on real data (4b); batch inserts
+and why database-generated ids break them (4c, 4d).

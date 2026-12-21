@@ -1,0 +1,411 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Ticketing: data model and class diagrams</title>
+<style>
+  body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; max-width: 1200px;
+         margin: 0 auto; padding: 24px; color: #1f2328; line-height: 1.5; }
+  h1 { margin-bottom: 4px; }
+  h2 { border-bottom: 1px solid #d0d7de; padding-bottom: 4px; margin-top: 40px; }
+  .muted { color: #59636e; }
+  .card { border: 1px solid #d0d7de; border-radius: 8px; padding: 16px; margin: 16px 0;
+          overflow-x: auto; background: #fff; }
+  .planned { border-style: dashed; background: #f6f8fa; }
+  table { border-collapse: collapse; margin: 12px 0; }
+  th, td { border: 1px solid #d0d7de; padding: 6px 10px; text-align: left; vertical-align: top; }
+  th { background: #f6f8fa; }
+  code { background: #f6f8fa; padding: 1px 4px; border-radius: 4px; }
+  nav a { margin-right: 14px; }
+  pre.mermaid { background: none; }
+</style>
+</head>
+<body>
+
+<h1>Ticketing: data model and class diagrams</h1>
+<p class="muted">
+  Built state as of <b>P1-T4 part 4a</b> (commit 52c1050, migrations V1-V6). Updated after every
+  part or phase that changes a table, an entity or a relationship (see the changelog at the end).
+  The diagrams are text inside this file, drawn by Mermaid in the browser (needs internet once to
+  load Mermaid; without it you see the diagram source, which is still readable).
+</p>
+<nav>
+  <a href="#legend">How to read</a>
+  <a href="#er">Tables (ER)</a>
+  <a href="#classes">Entities (classes)</a>
+  <a href="#layers">Catalog layers</a>
+  <a href="#planned">Planned next</a>
+  <a href="#changelog">Changelog</a>
+</nav>
+
+<!-- ============================================================ -->
+<h2 id="legend">1. How to read the diagrams</h2>
+
+<table>
+  <tr><th>Symbol</th><th>In the ER diagram (tables)</th></tr>
+  <tr><td><code>||--o{</code></td><td>one to zero-or-many: one user has 0..n refresh tokens</td></tr>
+  <tr><td><code>||--|{</code></td><td>one to one-or-many: a venue must have at least 1 section (rule enforced by the app)</td></tr>
+  <tr><td><code>PK</code> / <code>FK</code> / <code>UK</code></td><td>primary key / foreign key / unique</td></tr>
+</table>
+
+<table>
+  <tr><th>Symbol</th><th>In the class diagrams</th></tr>
+  <tr><td><code>*--</code> (filled diamond)</td><td><b>composition</b>: the child cannot live without the parent
+      (<code>Venue</code> owns its <code>VenueSection</code>s: cascade ALL + orphanRemoval)</td></tr>
+  <tr><td><code>..&gt;</code> (dotted arrow)</td><td><b>uses / depends on</b> (e.g. a service uses a repository),
+      or an <b>id reference</b> (holds only the other entity's UUID, no JPA link)</td></tr>
+  <tr><td><code>+</code> / <code>-</code> / <code>~</code> / <code>$</code></td><td>public / private / package-private / static</td></tr>
+</table>
+
+<p><b>Two ways entities point at each other in this project</b> (an interview favourite):</p>
+<table>
+  <tr><th>Way</th><th>Example</th><th>Why</th></tr>
+  <tr><td>Object reference (<code>@ManyToOne</code> / <code>@OneToMany</code>)</td>
+      <td><code>VenueSection.venue</code> → <code>Venue</code></td>
+      <td>inside ONE aggregate (same module, saved together)</td></tr>
+  <tr><td>Id reference (just a <code>UUID</code> field)</td>
+      <td><code>RefreshToken.userId</code>, <code>UserRole.id.userId</code>, later <code>events.organizer_id</code></td>
+      <td>between aggregates or modules: no lazy loading across boundaries, modules stay independent (SPEC 0.6)</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="er">2. Tables and relationships (built: V1-V6)</h2>
+<p class="muted">Source of truth: <code>apps/ticketing-app/src/main/resources/db/migration/V*.sql</code>.
+   Grouped by module: identity (users and logins), catalog (venues).</p>
+
+<div class="card">
+<pre class="mermaid">
+erDiagram
+    users ||--o{ user_roles : "has roles (V5)"
+    users ||--o{ user_identities : "signs in with (V4)"
+    users ||--o{ refresh_tokens : "has sessions (V3)"
+    venues ||--|{ venue_sections : "is split into (V6)"
+
+    users {
+        uuid id PK "made in Java"
+        citext email UK "nullable since V4"
+        varchar password_hash "nullable: social-only users"
+        varchar display_name
+        varchar status "ACTIVE LOCKED DELETED"
+        bigint version "optimistic lock"
+        timestamptz created_at
+    }
+    user_roles {
+        uuid user_id PK, FK "PK is the pair"
+        varchar role PK "CHECK USER ORGANIZER ADMIN"
+        timestamptz created_at
+    }
+    user_identities {
+        uuid id PK
+        uuid user_id FK "indexed"
+        varchar provider UK "GOOGLE MICROSOFT; UK with subject"
+        varchar provider_subject UK "the provider sub"
+        citext email "as sent, may be null"
+        boolean email_verified
+        timestamptz created_at
+    }
+    refresh_tokens {
+        uuid id PK
+        uuid user_id FK
+        uuid family_id "one login = one family; indexed"
+        varchar token_hash UK "SHA-256 hex, never the token"
+        timestamptz expires_at
+        timestamptz revoked_at "null = active"
+        uuid replaced_by "null = not rotated yet"
+        varchar ip
+        varchar user_agent
+        timestamptz created_at
+    }
+    venues {
+        uuid id PK
+        varchar name "max 200"
+        varchar city "max 100"
+        varchar address "max 300"
+        varchar timezone "IANA, e.g. Asia/Kolkata"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    venue_sections {
+        uuid id PK
+        uuid venue_id FK, UK "UK venue_id + name"
+        varchar name UK "unique per venue"
+        integer row_count "CHECK > 0"
+        integer seats_per_row "CHECK > 0"
+        varchar price_tier "CHECK STANDARD PREMIUM VIP"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+</pre>
+</div>
+
+<table>
+  <tr><th>Relationship</th><th>Enforced by</th><th>Notes</th></tr>
+  <tr><td>user_roles.user_id → users.id</td><td>FK + PK (user_id, role)</td><td>a user holds each role at most once</td></tr>
+  <tr><td>user_identities.user_id → users.id</td><td>FK + index</td><td>identity key is (provider, provider_subject), never email (ADR-007)</td></tr>
+  <tr><td>refresh_tokens.user_id → users.id</td><td>FK</td><td>family_id groups one login's rotated tokens (ADR-005); "my sessions" = families</td></tr>
+  <tr><td>venue_sections.venue_id → venues.id</td><td>FK + UNIQUE (venue_id, name)</td><td>the UNIQUE index starts with venue_id, so it also serves FK lookups (notes Q4)</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="classes">3. Entities and enums (built)</h2>
+<p class="muted">JPA entities in each module's <code>internal.domain</code> package. Only getters that matter are shown.</p>
+
+<div class="card">
+<pre class="mermaid">
+classDiagram
+    direction LR
+
+    namespace identity {
+        class User {
+            -UUID id
+            -String email
+            -String passwordHash
+            -String displayName
+            -UserStatus status
+            -long version
+            -Instant createdAt
+            +register(email, hash, name, clock)$ User
+            +registerSocial(email, name, clock)$ User
+        }
+        class UserRole {
+            -Id id  = userId + role
+            -Instant createdAt
+            +grant(userId, role, clock)$ UserRole
+        }
+        class UserIdentity {
+            -UUID id
+            -UUID userId
+            -Provider provider
+            -String providerSubject
+            -String email
+            -boolean emailVerified
+            +link(userId, provider, subject, email, verified, clock)$ UserIdentity
+        }
+        class RefreshToken {
+            -UUID id
+            -UUID userId
+            -UUID familyId
+            -String tokenHash
+            -Instant expiresAt
+            -Instant revokedAt
+            -UUID replacedBy
+            +issue(...)$ RefreshToken
+        }
+        class Role {
+            &lt;&lt;enumeration&gt;&gt;
+            USER
+            ORGANIZER
+            ADMIN
+        }
+        class Provider {
+            &lt;&lt;enumeration&gt;&gt;
+            GOOGLE
+            MICROSOFT
+        }
+        class UserStatus {
+            &lt;&lt;enumeration&gt;&gt;
+            ACTIVE
+            LOCKED
+            DELETED
+        }
+    }
+
+    namespace catalog {
+        class Venue {
+            -UUID id
+            -String name
+            -String city
+            -String address
+            -ZoneId timezone
+            -List~VenueSection~ sections
+            +create(name, city, address, zone, clock)$ Venue
+            +addSection(name, rows, seats, tier, clock) VenueSection
+            +removeSection(section) void
+            +getSections() List~VenueSection~  read-only copy
+            +capacity() int
+        }
+        class VenueSection {
+            -UUID id
+            -Venue venue
+            -String name
+            -int rowCount
+            -int seatsPerRow
+            -PriceTier priceTier
+            ~VenueSection(venue, name, rows, seats, tier, now)
+            ~detach() void
+            +capacity() int
+        }
+        class PriceTier {
+            &lt;&lt;enumeration&gt;&gt;
+            STANDARD
+            PREMIUM
+            VIP
+        }
+    }
+
+    User ..> UserStatus
+    UserRole ..> User : userId (id reference)
+    UserRole ..> Role
+    UserIdentity ..> User : userId (id reference)
+    UserIdentity ..> Provider
+    RefreshToken ..> User : userId (id reference)
+
+    Venue "1" *-- "1..*" VenueSection : sections, mappedBy venue, cascade ALL, orphanRemoval
+    VenueSection ..> PriceTier
+</pre>
+</div>
+
+<table>
+  <tr><th>Rule shown in the diagram</th><th>Why</th></tr>
+  <tr><td><code>VenueSection</code> constructor is <code>~</code> (package-private)</td>
+      <td>only <code>Venue.addSection</code> can create a section, so the rules (no duplicate name, rows &gt; 0) and both sides of the link are always set (notes Q6)</td></tr>
+  <tr><td><code>getSections()</code> returns a read-only copy</td><td>nobody can <code>.add()</code> past <code>addSection</code></td></tr>
+  <tr><td>Static <code>$</code> factory methods</td><td>named creation (<code>register</code>, <code>link</code>, <code>create</code>); the id is set in Java, so JDBC batching works</td></tr>
+  <tr><td>equals/hashCode by id on every entity</td><td>SPEC 7.8; safe because ids are set at creation and never change</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="layers">4. One module's layers: catalog (venues)</h2>
+<p class="muted">Arrows only go down: api → application → domain / infra. Nothing outside <code>catalog</code> may use these classes (ArchUnit).</p>
+
+<div class="card">
+<pre class="mermaid">
+classDiagram
+    direction TB
+
+    namespace api {
+        class VenueController {
+            +POST /api/v1/venues  201
+            +GET /api/v1/venues  200
+        }
+        class CreateVenueRequest {
+            &lt;&lt;record, validated&gt;&gt;
+            name, city, address
+            timezone  @ValidTimezone
+            sections  @UniqueSectionNames
+            ~toCommand() CreateVenueCommand
+        }
+        class VenuePageResponse {
+            &lt;&lt;record&gt;&gt;
+            items
+            nextCursor = null
+        }
+    }
+    namespace application {
+        class VenueService {
+            +create(command) VenueView  @Transactional
+            +list() List~VenueView~  readOnly
+        }
+        class CreateVenueCommand {
+            &lt;&lt;record&gt;&gt;
+        }
+        class VenueView {
+            &lt;&lt;record&gt;&gt;
+            ~from(venue)$ VenueView
+        }
+    }
+    namespace domain_ {
+        class Venue_ {
+            &lt;&lt;entity, aggregate root&gt;&gt;
+        }
+    }
+    namespace infra {
+        class VenueRepository {
+            &lt;&lt;interface, Spring Data&gt;&gt;
+            +findAllWithSections() List~Venue~  fetch join
+        }
+    }
+
+    VenueController ..> CreateVenueRequest : @Valid body
+    VenueController ..> VenueService
+    VenueController ..> VenuePageResponse
+    CreateVenueRequest ..> CreateVenueCommand : toCommand()
+    VenueService ..> CreateVenueCommand
+    VenueService ..> Venue_ : create + addSection
+    VenueService ..> VenueRepository : save / findAllWithSections
+    VenueService ..> VenueView : maps inside the transaction
+    VenueRepository ..> Venue_
+</pre>
+</div>
+<p class="muted">(<code>Venue_</code> is the same <code>Venue</code> entity as in section 3; Mermaid needs a different name per diagram block.)</p>
+
+<!-- ============================================================ -->
+<h2 id="planned">5. Planned next in P1-T4 (from SPEC 5.1, not built yet)</h2>
+<p class="muted">Dashed box = planned. Moves to section 2 when its migration is merged.
+   4b adds <code>events</code>; 4c adds <code>shows</code>, <code>show_pricing</code> and
+   <code>show_seats</code> (owned by the booking module, written through <code>SeatInventory</code>, ADR-009).</p>
+
+<div class="card planned">
+<pre class="mermaid">
+erDiagram
+    users ||--o{ events : "organizes (id reference: organizer_id)"
+    events ||--o{ shows : "is performed as"
+    venues ||--o{ shows : "hosts"
+    shows ||--|{ show_pricing : "has a price per tier"
+    shows ||--|{ show_seats : "generates all seats (booking module)"
+
+    events {
+        uuid id PK
+        uuid organizer_id "user id, no FK across modules"
+        varchar title
+        text description
+        varchar category
+        varchar status "DRAFT PUBLISHED CANCELLED"
+        tsvector search_vector "generated, P1-T5 search"
+        bigint version "optimistic lock, If-Match"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    shows {
+        uuid id PK
+        uuid event_id FK
+        uuid venue_id FK
+        timestamptz starts_at
+        timestamptz ends_at
+        timestamptz sales_open_at
+        varchar status "SCHEDULED ON_SALE CANCELLED COMPLETED"
+        bigint version
+    }
+    show_pricing {
+        uuid show_id PK, FK
+        varchar price_tier PK "STANDARD PREMIUM VIP"
+        bigint price_minor "paise, never a float"
+        varchar currency "INR"
+    }
+    show_seats {
+        uuid id PK
+        uuid show_id FK, UK "UK show + section + row + seat"
+        varchar section_name UK
+        varchar row_label UK
+        integer seat_number UK
+        bigint price_minor
+        varchar status "AVAILABLE HELD BOOKED"
+        uuid hold_booking_id "P1-T7"
+        timestamptz hold_expires_at "P1-T7"
+        bigint version "optimistic lock, P1-T7"
+    }
+</pre>
+</div>
+
+<table>
+  <tr><th>Planned table</th><th>Part</th><th>Key idea it teaches</th></tr>
+  <tr><td>events</td><td>4b</td><td>state machine; <code>@Version</code> + <code>If-Match</code> (lost update → 409); ownership/IDOR</td></tr>
+  <tr><td>shows, show_pricing</td><td>4c</td><td>one event, many shows; money as minor units</td></tr>
+  <tr><td>show_seats</td><td>4c / 4d</td><td>sections × rows × seats rows in ONE transaction; JDBC batching (5,000 seats &lt; 1 s)</td></tr>
+</table>
+
+<!-- ============================================================ -->
+<h2 id="changelog">6. Changelog</h2>
+<table>
+  <tr><th>Date</th><th>Task / part</th><th>Change</th></tr>
+  <tr><td>2026-12-21</td><td>P1-T4 4a (52c1050)</td>
+      <td>File created: ER for V1-V6 (identity + catalog venues), entity class diagram,
+          catalog layer diagram, planned P1-T4 tables.</td></tr>
+</table>
+
+<script type="module">
+  import mermaid from "https://cdn.jsdelivr.net/npm/mermaid@11/dist/mermaid.esm.min.mjs";
+  mermaid.initialize({ startOnLoad: true, theme: "default", securityLevel: "strict" });
+</script>
+</body>
+</html>
