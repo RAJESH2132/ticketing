@@ -69,9 +69,9 @@
 </table>
 
 <!-- ============================================================ -->
-<h2 id="er">2. Tables and relationships (built: V1-V6)</h2>
+<h2 id="er">2. Tables and relationships (built: V1-V7)</h2>
 <p class="muted">Source of truth: <code>apps/ticketing-app/src/main/resources/db/migration/V*.sql</code>.
-   Grouped by module: identity (users and logins), catalog (venues).</p>
+   Grouped by module: identity (users and logins), catalog (venues, events). Dotted line = id reference, no foreign key.</p>
 
 <div class="card">
 <pre class="mermaid">
@@ -80,6 +80,7 @@ erDiagram
     users ||--o{ user_identities : "signs in with (V4)"
     users ||--o{ refresh_tokens : "has sessions (V3)"
     venues ||--|{ venue_sections : "is split into (V6)"
+    users |o..o{ events : "organizes (V7, id only, no FK)"
 
     users {
         uuid id PK "made in Java"
@@ -135,6 +136,17 @@ erDiagram
         timestamptz created_at
         timestamptz updated_at
     }
+    events {
+        uuid id PK
+        uuid organizer_id "user id from JWT sub; no FK across modules"
+        varchar title "max 200"
+        text description "max 5000 by validation"
+        varchar category "CHECK MUSIC COMEDY THEATRE SPORTS CONFERENCE OTHER"
+        varchar status "CHECK DRAFT PUBLISHED CANCELLED"
+        bigint version "@Version; sent as ETag, checked with If-Match"
+        timestamptz created_at
+        timestamptz updated_at
+    }
 </pre>
 </div>
 
@@ -144,6 +156,7 @@ erDiagram
   <tr><td>user_identities.user_id → users.id</td><td>FK + index</td><td>identity key is (provider, provider_subject), never email (ADR-007)</td></tr>
   <tr><td>refresh_tokens.user_id → users.id</td><td>FK</td><td>family_id groups one login's rotated tokens (ADR-005); "my sessions" = families</td></tr>
   <tr><td>venue_sections.venue_id → venues.id</td><td>FK + UNIQUE (venue_id, name)</td><td>the UNIQUE index starts with venue_id, so it also serves FK lookups (notes Q4)</td></tr>
+  <tr><td>events.organizer_id → users.id</td><td>nothing in the database (id reference only)</td><td>different modules link by id, no FK (SPEC 0.6, notes Q15); the value always comes from the signed JWT <code>sub</code></td></tr>
 </table>
 
 <!-- ============================================================ -->
@@ -241,6 +254,35 @@ classDiagram
             PREMIUM
             VIP
         }
+        class Event {
+            -UUID id
+            -UUID organizerId
+            -String title
+            -String description
+            -EventCategory category
+            -EventStatus status
+            -long version  @Version
+            +create(organizerId, title, desc, category, clock)$ Event
+            +publish(clock) void  DRAFT only
+            +cancel(clock) void  not if CANCELLED
+            +updateDetails(title, desc, category, clock) void  not if CANCELLED
+            +isOwnedBy(userId) boolean
+        }
+        class EventStatus {
+            &lt;&lt;enumeration&gt;&gt;
+            DRAFT
+            PUBLISHED
+            CANCELLED
+        }
+        class EventCategory {
+            &lt;&lt;enumeration&gt;&gt;
+            MUSIC
+            COMEDY
+            THEATRE
+            SPORTS
+            CONFERENCE
+            OTHER
+        }
     }
 
     User ..> UserStatus
@@ -252,6 +294,9 @@ classDiagram
 
     Venue "1" *-- "1..*" VenueSection : sections, mappedBy venue, cascade ALL, orphanRemoval
     VenueSection ..> PriceTier
+    Event ..> User : organizerId (id reference)
+    Event ..> EventStatus
+    Event ..> EventCategory
 </pre>
 </div>
 
@@ -261,6 +306,7 @@ classDiagram
       <td>only <code>Venue.addSection</code> can create a section, so the rules (no duplicate name, rows &gt; 0) and both sides of the link are always set (notes Q6)</td></tr>
   <tr><td><code>getSections()</code> returns a read-only copy</td><td>nobody can <code>.add()</code> past <code>addSection</code></td></tr>
   <tr><td>Static <code>$</code> factory methods</td><td>named creation (<code>register</code>, <code>link</code>, <code>create</code>); the id is set in Java, so JDBC batching works</td></tr>
+  <tr><td><code>Event</code> has no status setter</td><td>status changes only through <code>publish()</code> / <code>cancel()</code>, which enforce the state machine and throw <code>IllegalEventStateException</code> (→ 409) (notes Q14)</td></tr>
   <tr><td>equals/hashCode by id on every entity</td><td>SPEC 7.8; safe because ids are set at creation and never change</td></tr>
 </table>
 
@@ -329,32 +375,94 @@ classDiagram
 </div>
 <p class="muted">(<code>Venue_</code> is the same <code>Venue</code> entity as in section 3; Mermaid needs a different name per diagram block.)</p>
 
+<h3>Catalog layers: events (4b)</h3>
+<p class="muted">Status codes in check order: 401 filter → 403 @PreAuthorize → 400 validation → 404 not found or not yours
+   → 428 no If-Match → 412 stale If-Match → 409 illegal state → 412 lost race at flush (ADR-011, notes Q17, Q19).</p>
+<div class="card">
+<pre class="mermaid">
+classDiagram
+    direction TB
+
+    namespace api_events {
+        class EventController {
+            &lt;&lt;PreAuthorize ORGANIZER or ADMIN&gt;&gt;
+            +POST /api/v1/events  201 Location ETag
+            +PUT /api/v1/events/id  If-Match, 200 ETag
+            +POST /api/v1/events/id/publish  200 ETag
+            +POST /api/v1/events/id/cancel  200 ETag
+            -caller(authentication) Caller
+            ~parseIfMatch(header)$ Long
+        }
+        class EventRequest {
+            &lt;&lt;record, validated&gt;&gt;
+            title  NotBlank max 200
+            description  NotBlank max 5000
+            category  NotNull
+            ~toCommand() EventDetailsCommand
+        }
+    }
+    namespace application_events {
+        class EventService {
+            +create(command, organizerId) EventView
+            +update(id, command, expectedVersion, caller) EventView
+            +publish(id, caller) EventView
+            +cancel(id, caller) EventView
+            -loadForChange(id, caller) Event
+        }
+        class Caller {
+            &lt;&lt;record&gt;&gt;
+            userId
+            admin
+        }
+        class EventDetailsCommand {
+            &lt;&lt;record&gt;&gt;
+        }
+        class EventView {
+            &lt;&lt;record&gt;&gt;
+            version  becomes the ETag
+            ~from(event)$ EventView
+        }
+    }
+    namespace domain_events {
+        class Event_ {
+            &lt;&lt;entity&gt;&gt;
+        }
+    }
+    namespace infra_events {
+        class EventRepository {
+            &lt;&lt;interface, Spring Data&gt;&gt;
+            findById / save / flush
+        }
+    }
+
+    EventController ..> EventRequest : Valid body
+    EventController ..> Caller : JWT sub + ROLE_ADMIN
+    EventController ..> EventService
+    EventRequest ..> EventDetailsCommand : toCommand()
+    EventService ..> Event_ : create, updateDetails, publish, cancel
+    EventService ..> EventRepository : findById + flush
+    EventService ..> EventView : maps after flush
+    EventRepository ..> Event_
+</pre>
+</div>
+
 <!-- ============================================================ -->
 <h2 id="planned">5. Planned next in P1-T4 (from SPEC 5.1, not built yet)</h2>
 <p class="muted">Dashed box = planned. Moves to section 2 when its migration is merged.
-   4b adds <code>events</code>; 4c adds <code>shows</code>, <code>show_pricing</code> and
+   4b <code>events</code> is built (section 2); 4c adds <code>shows</code>, <code>show_pricing</code> and
    <code>show_seats</code> (owned by the booking module, written through <code>SeatInventory</code>, ADR-009).</p>
 
 <div class="card planned">
 <pre class="mermaid">
 erDiagram
-    users ||--o{ events : "organizes (id reference: organizer_id)"
     events ||--o{ shows : "is performed as"
     venues ||--o{ shows : "hosts"
     shows ||--|{ show_pricing : "has a price per tier"
     shows ||--|{ show_seats : "generates all seats (booking module)"
 
     events {
-        uuid id PK
-        uuid organizer_id "user id, no FK across modules"
-        varchar title
-        text description
-        varchar category
-        varchar status "DRAFT PUBLISHED CANCELLED"
-        tsvector search_vector "generated, P1-T5 search"
-        bigint version "optimistic lock, If-Match"
-        timestamptz created_at
-        timestamptz updated_at
+        uuid id PK "built in V7, see section 2"
+        tsvector search_vector "added in P1-T5 search"
     }
     shows {
         uuid id PK
@@ -389,7 +497,6 @@ erDiagram
 
 <table>
   <tr><th>Planned table</th><th>Part</th><th>Key idea it teaches</th></tr>
-  <tr><td>events</td><td>4b</td><td>state machine; <code>@Version</code> + <code>If-Match</code> (lost update → 409); ownership/IDOR</td></tr>
   <tr><td>shows, show_pricing</td><td>4c</td><td>one event, many shows; money as minor units</td></tr>
   <tr><td>show_seats</td><td>4c / 4d</td><td>sections × rows × seats rows in ONE transaction; JDBC batching (5,000 seats &lt; 1 s)</td></tr>
 </table>
@@ -401,6 +508,10 @@ erDiagram
   <tr><td>2026-12-21</td><td>P1-T4 4a (52c1050)</td>
       <td>File created: ER for V1-V6 (identity + catalog venues), entity class diagram,
           catalog layer diagram, planned P1-T4 tables.</td></tr>
+  <tr><td>2026-12-22</td><td>P1-T4 4b</td>
+      <td>V7 <code>events</code> moved from planned to built (dotted id-only link to users);
+          <code>Event</code>, <code>EventStatus</code>, <code>EventCategory</code> added to the class diagram;
+          new events layer diagram with the status-code order.</td></tr>
 </table>
 
 <script type="module">

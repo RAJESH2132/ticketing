@@ -600,3 +600,555 @@ shows).
 **What T4 teaches:** entity lifecycle, cascade/orphan removal/owning side (4a); state machine,
 optimistic locking with `@Version` + `If-Match`, ownership/IDOR on real data (4b); batch inserts
 and why database-generated ids break them (4c, 4d).
+
+## Q12. Part 4b EXPLAIN: check questions on optimistic locking and the state machine (2026-12-21)
+
+**1. Alice and Bob both open event version 3. Alice saves → version 4. Bob saves with
+`If-Match: 3`. What should Bob get, and why is that better than saving?**
+
+Learner: "Saving an old version gets 409, so that no one overrides other changes."
+**Partially correct**: the idea is right; three things to add.
+
+- **The name of the problem: a lost update.** Without a check, Bob's save silently replaces
+  Alice's: both got "success", but Alice's change is gone and nobody knows.
+- **What Bob does next:** reload (now version 4, with Alice's change), re-apply his edit, save with
+  `If-Match: 4`. Nothing is lost; the conflict is visible.
+- **Which status:** the HTTP standard (RFC 9110) says a failed `If-Match` precondition is
+  **412 Precondition Failed**, and a missing required `If-Match` is **428 Precondition Required**
+  (RFC 6585). 409 Conflict is what many APIs use instead. The code in the body is
+  `CONFLICT_VERSION` (SPEC 7.1) either way. Decision pending (see below).
+
+How it works, two layers:
+
+| Layer | Check | When it catches Bob |
+| --- | --- | --- |
+| HTTP: `If-Match` vs current version | service compares `If-Match` with the loaded `event.version` | Bob is slow (the common case) |
+| JPA `@Version` | `UPDATE events SET ..., version = 5 WHERE id = ? AND version = 4`; 0 rows → `OptimisticLockException` | Alice and Bob arrive in the same millisecond, both pass the first check |
+
+Optimistic = "assume no conflict, detect it at write time" (no lock held while the user edits).
+Pessimistic = lock the row while working (`SELECT ... FOR UPDATE`, P1-T7). For a form a human
+edits for minutes, only optimistic makes sense: you cannot hold a database lock for minutes.
+
+**2. Why `publish()` and `cancel()` instead of `setStatus(newStatus)`?**
+
+Learner: "Based on the present status we can decide whether to change to the next state."
+**Correct.** Words to add for the interview:
+
+- **The entity guards its own rules (encapsulation, "rich domain model").** With a public
+  `setStatus`, any code (a new service, a script, a bug) could jump CANCELLED → PUBLISHED; the
+  rule would have to be repeated, and forgotten, in every caller. With `publish()` the rule lives
+  in ONE place and cannot be bypassed. An entity with only getters and setters and the rules in
+  services is called an **anemic domain model**.
+- **An illegal move throws a domain exception**, unit-tested (SPEC 5.3), e.g. `publish()` on a
+  CANCELLED event.
+- **A transition can do more than set a field**: later `cancel()` can also record when, and (with
+  shows in 4c) cancel the event's shows.
+- **The method names say the business action** ("publish the event"), which reads like the
+  requirements.
+
+Event state machine (P1-T4 4b):
+
+```
+         publish()
+DRAFT ─────────────► PUBLISHED
+  │                      │
+  │ cancel()             │ cancel()
+  ▼                      ▼
+CANCELLED ◄──────────────┘          CANCELLED is terminal: no way out
+```
+
+Interview line: "State changes are methods on the entity, not setters, so the allowed transitions
+live in one place, illegal ones throw a domain exception, and every transition is unit-tested.
+Concurrent edits are protected with optimistic locking: an ETag/If-Match on the API backed by
+@Version in JPA, so a stale write is rejected instead of silently losing someone's update."
+
+## Q13. Part 4b decisions and failing tests in detail (2026-12-21)
+
+Learner: "go with the industry standard recommendation" → ADR-011.
+
+### 13.1 Status codes for events (ADR-011)
+
+| Situation | Status | Code | Why this one |
+| --- | --- | --- | --- |
+| `If-Match` does not match | 412 Precondition Failed | `CONFLICT_VERSION` | RFC 9110: a failed precondition is 412 |
+| `PUT` with no `If-Match` | 428 Precondition Required | `PRECONDITION_REQUIRED` | RFC 6585: the server insists on a precondition (stops lost updates from careless clients) |
+| two writers in the same millisecond, `@Version` rejects one | 412 | `CONFLICT_VERSION` | same meaning for the client: reload and retry |
+| illegal state change, or editing a CANCELLED event | 409 Conflict | `EVENT_STATE_INVALID` | the request is fine; it conflicts with the resource's current STATE |
+| organizer B touches A's event | 404 | `NOT_FOUND` | ADR-008: no enumeration |
+
+**412 vs 409 for the client:** 412 = "your copy is old: reload, re-apply, retry". 409 = "not
+allowed in this state: retrying will not help". Different codes → different client behaviour.
+
+**Order of checks** on `PUT /events/{id}`:
+`@PreAuthorize` (403) → load by id + owner (404) → If-Match present (428) → matches (412) →
+state allows editing (409) → save (200, new ETag). Ownership comes before the precondition, so a
+stranger always gets the same 404, whatever header they send.
+
+**ETag / If-Match** = the HTTP way to carry a version. Response `ETag: "3"` (quotes are part of the
+value: a strong ETag); the client sends `If-Match: "3"` with its next write.
+
+### 13.2 The tests (written by Claude, tests first)
+
+Nothing compiles until the learner creates `Event`, `EventStatus`, `EventCategory`,
+`IllegalEventStateException` and `EventRepository`: the compile error is the first red.
+
+**`catalog/internal/domain/EventTest`** (12 unit tests, no Spring): create → DRAFT, owner,
+timestamps; `isOwnedBy`; allowed moves DRAFT→PUBLISHED, DRAFT→CANCELLED, PUBLISHED→CANCELLED
+(updatedAt moves on); illegal moves PUBLISHED→publish, CANCELLED→publish, CANCELLED→cancel throw
+`IllegalEventStateException` and leave the status unchanged; edit details in DRAFT and PUBLISHED
+(status kept), edit in CANCELLED throws and changes nothing; equals by id.
+
+**`catalog/EventIntegrationTest`** (26 HTTP tests):
+
+| Group | Tests |
+| --- | --- |
+| create | organizer → 201 DRAFT, organizerId = token's sub, `ETag: "0"`; ADMIN → 201; body `id`/`organizerId`/`status` ignored (mass assignment); blank title, missing category → 400 with field; unknown category → 400; USER → 403 |
+| update + If-Match | owner with "0" → 200, `ETag: "1"`; **Alice/colleague lost-update story** → first 200, second 412, Alice's title kept; no If-Match → 428; invalid body → 400, nothing changed; ADMIN edits anyone's → 200; cancelled event → 409 |
+| IDOR (ADR-008) | Bob updates / publishes / cancels Alice's event → 404 and nothing changed; Bob's 404 for a real id == his 404 for a random id |
+| state machine | publish → 200 PUBLISHED and `ETag: "1"` (a state change raises the version); old "0" after publish → 412; publish twice → 409; cancel PUBLISHED / DRAFT → 200; publish CANCELLED → 409; ADMIN publishes anyone's → 200; non-UUID id → 400 |
+| database | status 'ARCHIVED', category 'FOOD' rejected by V7 CHECKs |
+
+**`catalog/internal/infra/EventOptimisticLockIntegrationTest`** (2 tests, no HTTP): proves the
+SECOND guard on its own.
+1. Load the event (version 0) in transaction A; another writer commits a change in its OWN
+   transaction (`REQUIRES_NEW`); A changes the title and commits → Hibernate sends
+   `UPDATE ... WHERE id = ? AND version = 0` → 0 rows → `ObjectOptimisticLockingFailureException`;
+   the other writer's title survives.
+2. Load, change, commit with NO `save()` call → title and `version = 1` are in the database:
+   **dirty checking** (a managed entity's changes are written at flush) plus the `@Version` bump.
+
+**Role matrix** (+16 rows): CREATE_EVENT 401/403/201/201; UPDATE, PUBLISH, CANCEL on a random id
+401/403/404/404 (the role check runs before the lookup, so USER gets 403 even for a missing id).
+**Flyway** now expects 1-7.
+
+### 13.3 Names the tests expect (the build skeleton will match)
+
+| Class | Package | Shape |
+| --- | --- | --- |
+| `EventStatus` | domain | enum DRAFT, PUBLISHED, CANCELLED |
+| `EventCategory` | domain | enum MUSIC, COMEDY, THEATRE, SPORTS, CONFERENCE, OTHER |
+| `IllegalEventStateException` | domain | RuntimeException; message names the current status |
+| `Event` | domain | `create(organizerId, title, description, category, clock)$`, `publish(clock)`, `cancel(clock)`, `updateDetails(title, description, category, clock)`, `isOwnedBy(userId)`, getters, `@Version long version` |
+| `EventRepository` | infra | `JpaRepository<Event, UUID>` |
+
+### 13.4 Check questions for revision
+
+1. Why 412 for a stale `If-Match` but 409 for publishing a cancelled event? What does the client do
+   differently?
+2. Why does ownership (404) come before the `If-Match` check (428/412)?
+3. If the HTTP `If-Match` check already exists, why do we still need `@Version`?
+4. In the dirty-checking test there is no `save()`. How does the change reach the database?
+
+## Q14. Build step 1 of 4b in detail: V7 and the Event domain (2026-12-21)
+
+Learner asked for the full code in chat ("give the full versions"); learner types it.
+Files: `V7__events.sql`, `EventStatus`, `EventCategory`, `IllegalEventStateException`, `Event`,
+`EventRepository`.
+
+### 14.1 V7: three choices worth explaining
+
+| Choice | Why |
+| --- | --- |
+| `organizer_id uuid NOT NULL` with **no** `REFERENCES users(id)` | users belong to the identity module, events to catalog. Modules link by id only (SPEC 0.6), so they could later live in separate databases (Phase 4) without breaking a foreign key. Cost: the database no longer guarantees the user exists; the app sets the id from the signed token, so it is always a real user. |
+| `version bigint NOT NULL` | the optimistic-lock counter Hibernate maintains; also the ETag value |
+| CHECK on status and category | last line of defence: even raw SQL cannot write 'ARCHIVED' or 'FOOD' |
+| no index on `organizer_id` yet | 4b looks events up only by primary key. "My events" lists and their indexes come with the read side (P1-T5); every index slows writes, so add it when a query needs it |
+
+### 14.2 `@Version` step by step
+
+```
+load event        → SELECT ... → version = 3 (kept in memory)
+change the title  → nothing sent yet (managed entity, dirty checking)
+commit → flush    → UPDATE events SET title = ?, updated_at = ?, version = 4
+                    WHERE id = ? AND version = 3
+                    1 row  → fine, in-memory version becomes 4
+                    0 rows → someone changed it after we loaded
+                           → OptimisticLockException → Spring: ObjectOptimisticLockingFailureException
+                           → (build step 2) 412 CONFLICT_VERSION
+```
+
+You never set `version` yourself; Hibernate owns it. New entity → inserted with 0.
+
+### 14.3 The state machine lives in the entity
+
+- No `setStatus(...)`: the only ways to change status are `publish()` and `cancel()`, each with
+  a guard. Rule in ONE place, cannot be bypassed (rich domain model, notes Q12).
+- "Check first, change second": the guard throws BEFORE any field changes, so a rejected call
+  leaves the object exactly as it was (the unit tests assert this).
+- `IllegalEventStateException` is a plain `RuntimeException` in the domain: the domain knows
+  nothing about HTTP. The service (build step 2) catches it and throws the API error (409
+  `EVENT_STATE_INVALID`). Why not let the global handler catch it directly? `GlobalExceptionHandler`
+  lives in `com.ticketing.web`; importing `catalog.internal.*` from there would break the module
+  rule (ArchUnit: internals are module-private).
+- Each transition sets `updatedAt` from the injected `Clock` (SPEC 7.7, testable time).
+
+### 14.4 `isOwnedBy(userId)`
+
+`organizerId.equals(userId)`, never `==`: `==` compares whether two variables point to the SAME
+object; two `UUID` objects with the same value are different objects, so `==` would be false and
+every owner would get 404.
+
+### 14.5 Check questions for revision
+
+1. Why does `events.organizer_id` have no foreign key while `venue_sections.venue_id` has one?
+2. Walk through what SQL Hibernate sends when you change a title and commit, and when it fails.
+3. Why does the domain throw its own exception instead of an `ApiException`?
+4. What would `isOwnedBy` return with `==` for a real owner, and what would the user see?
+
+## Q15. What is the organizer_id relation, in detail? (2026-12-21)
+
+**Question:** "I still did not get the organizer id relation, can you explain it in detail?"
+
+### 15.1 What it is
+
+`events.organizer_id` holds the `users.id` of the person who created the event.
+Logically it points at a user. But it has **no foreign key** in the database, and
+`Event` holds a plain `UUID organizerId` field, **not** `@ManyToOne User organizer`.
+
+```
+identity module (owns)            catalog module (owns)
+┌──────────────────────┐          ┌──────────────────────────────┐
+│ users                │          │ events                       │
+│  id  uuid PK  ◄ ─ ─ ─│─ ─ ─ ─ ─ │  organizer_id uuid NOT NULL  │
+│  email ...           │  by id   │  (no REFERENCES, no FK)      │
+└──────────────────────┘  only    └──────────────────────────────┘
+
+catalog module, same module → real FK is fine
+venues.id ◄──────── venue_sections.venue_id  REFERENCES venues(id)
+```
+
+Dashed line = "we store the id, but the database does not enforce it".
+Solid line = real foreign key.
+
+### 15.2 Where the value comes from
+
+1. The user logs in. `TokenService` signs a JWT with `sub = user.getId()`.
+2. The user calls `POST /api/v1/events` with `Authorization: Bearer <jwt>`.
+3. Spring Security checks the signature, then gives the controller a `Jwt`.
+4. Controller: `UUID organizerId = UUID.fromString(jwt.getSubject());`
+5. `Event.create(organizerId, ...)` stores it. The client **never** sends organizerId
+   in the JSON body; if it could, anyone could create events in someone else's name.
+
+### 15.3 Where it is used
+
+| Use | Code | Result |
+|---|---|---|
+| Who owns the event | `event.isOwnedBy(callerId)` | owner or ADMIN may edit |
+| Someone else's event | service throws `EventNotFound` | **404**, not 403 (ADR-008: don't reveal it exists) |
+| Response | `"organizerId": "..."` | client can show "your events" |
+
+### 15.4 Why no foreign key (the core idea)
+
+SPEC 0.6: "No module touches another module's repositories or entities; cross-module
+calls go through a facade interface or a domain event." Each module owns its tables.
+
+| If we used FK / `@ManyToOne User` | Problem |
+|---|---|
+| `catalog` imports `identity.internal.domain.User` | breaks the module rule; ArchUnit test fails |
+| `events` FK → `users` | the two tables can never live in different databases; Phase 3+ splits modules into services (database per service) |
+| Loading an Event can load a User | catalog now depends on identity's schema changes |
+
+So modules **link by id only** (like two services storing each other's ids).
+
+### 15.5 What we give up, and why it's OK
+
+| Lost guarantee | Why acceptable here |
+|---|---|
+| DB won't stop an organizer_id that matches no user | the id comes from a **signed** JWT, so the user existed when the event was created |
+| User deleted → orphan events | users are not hard-deleted; if needed later, identity publishes a `UserDeleted` event and catalog reacts |
+| No join to show the organizer's name | if needed, call an identity facade (`UserDirectory.displayName(id)`), never its repository |
+
+### 15.6 Analogy
+
+A theatre (catalog) keeps a list "show X was booked by customer #4711". It does not
+keep a copy of the city's ID-card office (identity) inside its building. It trusts the
+number because the customer showed a stamped ID card (signed JWT) at the door.
+
+### 15.7 Interview line
+
+"Events store `organizer_id` as a plain UUID taken from the JWT `sub`, with no foreign key,
+because users belong to the identity module and modules link by id only. That keeps the
+modules separable into services later. The trade-off is no referential integrity in the
+database; we compensate by taking the id only from a verified token and by handling
+user deletion with domain events."
+
+### 15.8 Check questions
+1. Why is `organizer_id` read from the JWT and never from the request body?
+2. Why does `venue_sections.venue_id` have an FK but `events.organizer_id` does not?
+3. A user tries to edit someone else's event. What status do they get, and why not 403?
+
+## Q16. How are venue, venue section and event related? (2026-12-21)
+
+**Question:** "How are venue, venue section and events related?"
+
+**Short answer:** venue → sections is a real parent/child link (4a). Event and venue are
+**not linked directly**. The **show** (built in 4c) is the bridge: a show = one event at one
+venue at one time.
+
+```
+           (4a, built)                         (4b, built)
+ venues 1 ───────< venue_sections             events
+   ▲  FK venue_id, cascade, orphanRemoval        ▲
+   │                                             │
+   │ venue_id                       event_id     │
+   └──────────────< shows >──────────────────────┘     (4c, next)
+                     │ 1
+          ┌──────────┴──────────┐
+          ▼ N                   ▼ N
+    show_pricing            show_seats   (copied from the venue's sections
+   (tier → price)            when the show is created; owned by booking, ADR-009)
+```
+
+| Table | Means | Example |
+|---|---|---|
+| venues | a building, reusable | "Phoenix Arena, Asia/Kolkata" |
+| venue_sections | the seating plan of that building | "Gold, 10 rows × 20 seats, tier PREMIUM" |
+| events | what is performed, no place or time | "Coldplay Live", MUSIC, DRAFT |
+| shows (4c) | event + venue + start time | "Coldplay Live @ Phoenix Arena, 20 Jan 19:00" |
+| show_pricing (4c) | price per tier for that show | PREMIUM = 500000 paise |
+| show_seats (4c) | one row per real seat for that show | Gold / A / 7 / AVAILABLE |
+
+**Why the event does not hold a venue_id:** one event can run many times in many places
+(a tour). Putting `venue_id` on the event allows only one place. The show carries both ids.
+
+**Why seats are copied per show:** the venue says "Gold has 200 seats"; each show needs its
+own 200 seat rows because seat A7 can be booked on Friday and free on Saturday. Creating a
+show with 5,000 seats = 5,000 inserts in one transaction (the batching topic of 4c/4d).
+
+**Analogy:** venue = theatre building with its seating chart; event = the play;
+show = "this play, in this theatre, Friday 7 pm"; show_seats = the tickets printed for Friday.
+
+**Interview line:** "Venue and its sections are an aggregate. Events are independent of
+place. A show joins one event to one venue at one time, and creating a show materialises
+one seat row per physical seat from the venue's sections, priced from the show's tier prices."
+
+## Q17. Build step 2 of 4b in detail: EventService, exceptions, 412 handler (2026-12-21)
+
+### 17.1 Where this step sits
+
+```
+HTTP PUT /events/{id}  If-Match: "3"           (Build 3: controller)
+   │  controller: caller = Caller(jwt.sub, hasRole ADMIN), "3" → 3L, body → EventDetailsCommand
+   ▼
+EventService.update(id, command, 3L, caller)   (Build 2: THIS STEP)
+   1. loadForChange: findById + (admin || isOwnedBy)  → else EventNotFoundException   404
+   2. expectedVersion == null                         → PreconditionRequiredException 428
+   3. event.getVersion() != expectedVersion           → EventVersionMismatchException 412
+   4. event.updateDetails(...) throws IllegalEventState → EventStateInvalidException  409
+   5. events.flush(): UPDATE ... SET version=4 WHERE id=? AND version=3
+        0 rows (someone won the race) → ObjectOptimisticLockingFailureException → 412 (handler)
+   6. EventView.from(event): version is now 4 → controller sends ETag "4"
+   ▼
+GlobalExceptionHandler turns every ApiException into a ProblemDetail (status + code)
+```
+
+### 17.2 File by file
+
+| File | What | Why |
+|---|---|---|
+| `Caller` record | who is calling: userId + admin flag | the service must not read the JWT (that is web/security); the controller translates the token into plain data |
+| `EventDetailsCommand` | title, description, category | create and update take the same fields; client cannot send id, status, organizerId |
+| `EventView` | id, organizerId, title, description, category, status, version | entities never leave the module (SPEC 0.6); version feeds the ETag |
+| `EventNotFoundException` | 404 NOT_FOUND | same for "missing" and "someone else's" (ADR-008) |
+| `PreconditionRequiredException` | 428 PRECONDITION_REQUIRED | PUT without If-Match: refuse blind overwrites (RFC 6585) |
+| `EventVersionMismatchException` | 412 CONFLICT_VERSION | If-Match is not the current version (RFC 9110) |
+| `EventStateInvalidException` | 409 EVENT_STATE_INVALID | translates the domain's `IllegalEventStateException`; domain stays HTTP-free |
+| `GlobalExceptionHandler` + 1 method | `ObjectOptimisticLockingFailureException` → 412 | the race that slips past step 3 is caught by the database |
+| `EventService` | the 3 write use cases | transaction boundary, ownership, preconditions |
+
+### 17.3 Two checks for the same thing: why both?
+
+- **Step 3 (our compare)** catches the common case: the client's form is old. Cheap, clear message.
+- **Step 5 (`@Version` in the UPDATE)** catches the race: two requests both read version 3
+  at the same millisecond, both pass step 3, only one UPDATE matches `version = 3`.
+  Without step 5 the second would silently overwrite the first (lost update).
+
+### 17.4 Why `events.flush()` before building the view
+
+Dirty checking writes the UPDATE only at commit, i.e. **after** the method returns. The
+version is raised by Hibernate during that flush. If we built the view before flushing, the
+view would still say version 3 and the client would get ETag "3" for data that is version 4;
+its next PUT would then get a false 412. `flush()` sends the UPDATE now (still inside the
+transaction, still rolled back on error), so `getVersion()` already returns 4.
+Bonus: a lost race now fails inside the service call, through the repository proxy, which
+translates Hibernate's exception into Spring's `ObjectOptimisticLockingFailureException`.
+
+### 17.5 Why `findById(...).filter(owner or admin)` instead of a 403
+
+The filter makes "not yours" look exactly like "does not exist": both are an empty Optional
+→ the same 404 body. An attacker probing random ids learns nothing (IDOR, ADR-008).
+
+### 17.6 Check questions
+1. Why does `update` check `expectedVersion` itself when `@Version` would catch it anyway?
+2. What would the client see if we removed `events.flush()`?
+3. Why does the service take a `Caller` and not a `Jwt`?
+4. Order: an unknown id with no If-Match. Which status, and why that one first?
+
+### 17.7 Interview line
+"Updates are guarded twice: the service compares If-Match with the loaded version for a
+clear 412, and `@Version` makes the UPDATE conditional, so a race between two requests that
+both passed the check still cannot lose an update. I flush before building the response so
+the ETag carries the new version."
+
+## Q18. What is EventView and what does its code do? (2026-12-21)
+
+**Question:** "I have a doubt in the EventView file: what are we doing, what is the code in it?"
+
+### 18.1 One sentence
+`EventView` is a **read-only copy of the facts of one Event**, made inside the service, so
+that the controller can answer the client **without ever touching the entity**.
+
+### 18.2 The code, part by part
+
+| Code | Meaning |
+|---|---|
+| `public record EventView(UUID id, ... long version)` | a Java **record**: a class that only holds data. Java writes the constructor, the getters `id()`, `title()` ..., `equals`, `hashCode`, `toString` for you. Fields are final: it cannot be changed after creation |
+| the 7 components | exactly what the client may see, plus `version` for the ETag header |
+| `static EventView from(Event event)` | a **factory method**: "give me an Event, I give you its view". It calls each getter of the entity and passes the values to the record's constructor |
+| no `public` on `from` | package-private: only the application package (the service) may build views from entities |
+
+### 18.3 Where it sits
+
+```
+DB row ──Hibernate──► Event (entity: managed, has rules, can change, lives in the transaction)
+                         │  EventView.from(event)   ← inside EventService, inside @Transactional
+                         ▼
+                      EventView (record: plain, frozen copy)
+                         │  returned by the service
+                         ▼
+          controller: body = fields, header ETag = "\"" + view.version() + "\""
+                         ▼
+                      JSON to the client
+```
+
+### 18.4 Why not just return the Event
+
+| Returning the entity | Problem |
+|---|---|
+| Jackson calls every getter | lazy fields after the transaction → `LazyInitializationException` (open-in-view is false) |
+| the controller holds a managed object | it could call `publish()` outside the service, skipping ownership checks |
+| JSON = table columns | renaming a column changes the public API; internal fields leak |
+| SPEC 0.6 | "Entities never leave the module and are never returned from controllers" |
+
+Same pattern as `VenueView.from(venue)` in 4a.
+
+### 18.5 Analogy
+The Event is the original file in the office cabinet (only clerks may edit it). EventView is
+a **photocopy** handed over the counter: the customer can read it, not change the original.
+
+### 18.6 Interview line
+"Services return immutable view records built inside the transaction, never entities. That
+keeps lazy loading, domain rules and the table layout inside the module, and gives the API
+a stable shape."
+
+## Q19. Build step 3 of 4b in detail: EventRequest and EventController (2026-12-22)
+
+### 19.1 The 4 endpoints
+
+| Call | Role check | Service | Success |
+|---|---|---|---|
+| `POST /api/v1/events` | ORGANIZER or ADMIN, else 403 | `create(command, jwt.sub)` | 201, `Location`, `ETag: "0"` |
+| `PUT /api/v1/events/{id}` + `If-Match: "3"` | same | `update(id, command, 3L, caller)` | 200, `ETag: "4"` |
+| `POST /api/v1/events/{id}/publish` | same | `publish(id, caller)` | 200, new ETag |
+| `POST /api/v1/events/{id}/cancel` | same | `cancel(id, caller)` | 200, new ETag |
+
+No `SecurityConfig` change: `anyRequest().authenticated()` already gives 401 without a token.
+
+### 19.2 What happens on one PUT, in order
+
+```
+1. Security filter: no/invalid token → 401
+2. @PreAuthorize("hasAnyRole('ORGANIZER','ADMIN')") → USER only → 403
+3. {id} not a UUID → MethodArgumentTypeMismatchException → 400
+4. @Valid @RequestBody EventRequest → blank title, unknown category ... → 400
+5. controller: Caller from JWT; If-Match "3" → 3L (missing → null, garbage → -1)
+6. service: 404 → 428 → 412 → 409 → flush (race → 412)
+7. controller: ResponseEntity.ok().eTag("\"4\"").body(view)
+```
+
+### 19.3 File by file
+
+| File | What | Why |
+|---|---|---|
+| `EventRequest` | title `@NotBlank @Size(max=200)`, description `@NotBlank @Size(max=5000)`, category `@NotNull` | one DTO for create and update (same fields). No id/status/organizerId fields: Jackson ignores them (mass assignment, SPEC 7.4). 200 = V7 column length; description is `text`, so validation sets the cap |
+| `EventController` | maps HTTP ↔ service | the only place that knows about headers, JWT and status codes |
+
+### 19.4 Three details worth explaining in an interview
+
+1. **Caller from the token, never from the body.** `jwt.getSubject()` is the user id
+   (signed by us); ADMIN comes from the `ROLE_ADMIN` authority that `SecurityConfig`
+   builds from the token's `roles` claim.
+2. **ETag format.** A strong ETag is a quoted string: `"4"`. The controller adds the quotes
+   when sending and strips them when reading If-Match. Anything that is not `"<number>"`
+   (e.g. `W/"4"`, `abc`) can never match a real version, so it becomes `-1` → 412. We do not
+   throw in the controller, so the order "404 before 412" still holds.
+3. **201 + Location.** HTTP says a 201 should tell where the new resource lives:
+   `Location: /api/v1/events/{id}`.
+
+### 19.5 Check questions
+1. A plain USER sends PUT to a random id. 403 or 404, and why?
+2. Why does `parseIfMatch` return -1 for garbage instead of throwing 412 right away?
+3. Where do `id`, `status` and `organizerId` from the JSON body go?
+
+### 19.6 Interview line
+"The controller is thin: it turns the token into a Caller, the If-Match header into an
+expected version, and the view's version back into an ETag. Every rule lives in the
+service or the entity."
+
+## Q20. What is `ResponseEntity.created(URI.create(...))`? Built in or ours? (2026-12-22)
+
+**Question:** "What is URI.create, is it inbuilt or did we create it? What is it for?"
+
+Both parts are **built in**; we wrote neither.
+
+| Piece | From | What it does |
+|---|---|---|
+| `URI` | Java itself, `java.net.URI` (JDK) | an object for a web address. `URI.create("/api/v1/events/abc")` checks the text is a valid address and wraps it |
+| `ResponseEntity.created(uri)` | Spring, `org.springframework.http.ResponseEntity` | starts a response with status **201 Created** and header **`Location: <uri>`** |
+| `.eTag(String)` | Spring | adds header `ETag: "0"`; needs a **String**, so we pass `etag(view)`, not `view` |
+| `.body(view)` | Spring | the JSON body; ends the builder chain |
+
+Resulting response:
+```
+HTTP/1.1 201 Created
+Location: /api/v1/events/7f3c...
+ETag: "0"
+Content-Type: application/json
+
+{"id":"7f3c...","status":"DRAFT", ...}
+```
+
+**Why Location:** HTTP (RFC 9110) says a 201 should say where the new thing lives, so the
+client can GET it later without building the URL itself. Industry standard for POST-create.
+
+**Why `URI` and not a plain String:** `created(...)` only accepts a `URI`, so a malformed
+address fails at once on our side instead of being sent to clients.
+
+**Builder pattern:** `ResponseEntity.created(..).eTag(..).body(..)` is a chain: each call adds
+one part and returns the builder; `.body(..)` finishes it. Same idea as `ResponseEntity.ok()`.
+
+Mistake seen: `.eTag(view)` does not compile, because `eTag` wants a String; use `.eTag(etag(view))`.
+
+## Q21. What does `@RequestHeader(value = "If-Match", required = false) String ifMatch` do? (2026-12-22)
+
+It tells Spring: "before calling this method, read the HTTP header named `If-Match` from the
+request and pass its text into the parameter `ifMatch`." Built into Spring MVC.
+
+| Part | Meaning |
+|---|---|
+| `@RequestHeader` | take this parameter's value from a request **header** (like `@PathVariable` takes it from the URL, `@RequestBody` from the JSON body) |
+| `value = "If-Match"` | which header; names are case-insensitive (`if-match` works too) |
+| `required = false` | if the header is missing, pass `null` instead of failing |
+| `String ifMatch` | gets the raw text, quotes included: `"3"` |
+
+| Request | `ifMatch` | What happens next |
+|---|---|---|
+| `If-Match: "3"` | `"\"3\""` | parseIfMatch → 3L → service compares |
+| no header | `null` | parseIfMatch → null → service: **428** |
+| `If-Match: abc` | `"abc"` | parseIfMatch → -1L → service: **412** |
+
+**Why `required = false` matters:** the default is `required = true`. Then a missing header
+makes Spring itself throw `MissingRequestHeaderException` → **400**, before our method runs.
+The service would never get to answer **428 PRECONDITION_REQUIRED**, and the test
+`should_return428AndChangeNothing_when_ifMatchIsMissing` would fail. We want the decision
+"missing precondition" made by our code, with our status and error code (ADR-011).

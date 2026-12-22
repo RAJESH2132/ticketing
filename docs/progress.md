@@ -376,9 +376,32 @@ Status:
 - [x] Diagrams (2026-12-21, learner's request): `docs/diagrams/data-model.html` (ER of V1-V6,
       entity class diagram, catalog layer diagram, planned P1-T4 tables, changelog). Kept up
       to date after every part that changes tables, entities or relationships.
-- [ ] 4b events (next): V7 `events`; create/update (ORGANIZER owner or ADMIN, If-Match +
+- [ ] 4b events: V7 `events`; create/update (ORGANIZER owner or ADMIN, If-Match +
       `@Version`); state machine DRAFT -> PUBLISHED -> CANCELLED (illegal → domain exception,
       unit-tested); matrix rows + IDOR test (ADR-008: organizer A edits B's event → 404).
+  - [x] EXPLAIN + 2 check questions (2026-12-21): Q1 partial (missing "lost update" and
+        reload-and-retry → review queue), Q2 correct. Notes Q12.
+  - [x] Decision (learner: "industry standard"): ADR-011, stale If-Match 412 CONFLICT_VERSION,
+        missing If-Match 428 PRECONDITION_REQUIRED, illegal state 409 EVENT_STATE_INVALID.
+        No new card: state machine and optimistic locking cards come in P1-T7/T8 (SPEC).
+  - [x] Tests first (Claude, 2026-12-21): `EventTest` (12 unit), `EventIntegrationTest` (26
+        HTTP), `EventOptimisticLockIntegrationTest` (2, @Version + dirty checking), matrix +16
+        rows, Flyway 1-7. Do not compile until the domain classes exist. Notes Q13.
+  - [x] Build 1 (learner): V7 + `EventStatus`, `EventCategory`, `IllegalEventStateException`,
+        `Event`, `EventRepository` → `EventTest` 12/12. Red run 2026-12-21: 74 run, 39 failed
+        (EventIntegrationTest 27/27 and 12 new matrix rows fail: no controller yet; lock 2/2,
+        Flyway 1/1 pass). Notes Q14; questions Q15 (organizer_id), Q16 (venue/event/show).
+  - [x] Build 2: service (ownership, If-Match, exception translation) + exceptions + handler.
+        2a full code (Caller, EventDetailsCommand, EventView, 4 exceptions, 412 handler);
+        2b EventService blanks (learner typed; all correct, only formatting). Check 2026-12-21:
+        EventTest 12, ModuleRulesTest 4, ModuleBoundaryTest 2 → 18/18; Checkstyle 0. Notes Q17, Q18.
+  - [x] Build 3: request DTO, controller (ETag, If-Match). No SecurityConfig change needed
+        (all event writes are authenticated). 3a `EventRequest` full code; 3b `EventController`
+        blanks (learner, all correct). Notes Q19-Q21. Learner `./mvnw verify` 2026-12-22:
+        BUILD SUCCESS; surefire reports 245 run, 0 failures, 0 errors (EventIntegrationTest 27/27,
+        EventOptimisticLock 2/2, RoleMatrix 44/44, Venue 18/18); Checkstyle 0.
+        Diagrams updated (events built, Event classes, events layer diagram).
+  - [ ] Commit 4b (learner).
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock

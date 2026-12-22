@@ -52,7 +52,22 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
         {"name": "Matrix Hall", "city": "Pune", "address": "1 Main Road",
          "timezone": "Asia/Kolkata",
          "sections": [{"name": "Stalls", "rowCount": 2, "seatsPerRow": 3, "priceTier": "STANDARD"}]}
-        """);
+        """),
+    // P1-T4 4b: events. {random}: an event nobody owns → 404 for every role allowed to try
+    CREATE_EVENT(
+        "POST",
+        "/api/v1/events",
+        """
+        {"title": "Matrix Event", "description": "x", "category": "MUSIC"}
+        """),
+    UPDATE_EVENT(
+        "PUT",
+        "/api/v1/events/{random}",
+        """
+        {"title": "Matrix Event", "description": "x", "category": "MUSIC"}
+        """),
+    PUBLISH_EVENT("POST", "/api/v1/events/{random}/publish", null),
+    CANCEL_EVENT("POST", "/api/v1/events/{random}/cancel", null);
 
     final String method;
     final String path;
@@ -84,7 +99,11 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
             row(Endpoint.MY_SESSIONS, 401, 200, 200, 200),
             row(Endpoint.REVOKE_SESSION, 401, 404, 404, 404),
             row(Endpoint.LIST_VENUES, 200, 200, 200, 200),
-            row(Endpoint.CREATE_VENUE, 401, 403, 201, 201))
+            row(Endpoint.CREATE_VENUE, 401, 403, 201, 201),
+            row(Endpoint.CREATE_EVENT, 401, 403, 201, 201),
+            row(Endpoint.UPDATE_EVENT, 401, 403, 404, 404),
+            row(Endpoint.PUBLISH_EVENT, 401, 403, 404, 404),
+            row(Endpoint.CANCEL_EVENT, 401, 403, 404, 404))
         .flatMap(rows -> rows);
   }
 
