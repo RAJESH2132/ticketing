@@ -1,6 +1,7 @@
 package com.ticketing.catalog.internal.domain;
 
 import static org.assertj.core.api.Assertions.assertThat;
+import static org.assertj.core.api.Assertions.assertThatCode;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import java.time.Clock;
@@ -159,6 +160,21 @@ class EventTest {
     assertThatThrownBy(() -> event.updateDetails("New", "New", EventCategory.COMEDY, LATER_CLOCK))
         .isInstanceOf(IllegalEventStateException.class);
     assertThat(event.getTitle()).isEqualTo("Coldplay Live"); // nothing half-changed
+  }
+
+  // ---------- P1-T4 4c: may shows be added? (ADR-012) ----------
+
+  @Test
+  void should_acceptShows_when_eventIsDraftOrPublished() {
+    assertThatCode(() -> draft().ensureAcceptsShows()).doesNotThrowAnyException();
+    assertThatCode(() -> published().ensureAcceptsShows()).doesNotThrowAnyException();
+  }
+
+  @Test
+  void should_refuseShows_when_eventIsCancelled() {
+    assertThatThrownBy(() -> cancelled().ensureAcceptsShows())
+        .isInstanceOf(IllegalEventStateException.class)
+        .hasMessageContaining("CANCELLED");
   }
 
   @Test

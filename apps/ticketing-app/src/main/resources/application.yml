@@ -11,6 +11,15 @@ spring:
     open-in-view: false
     hibernate:
       ddl-auto: validate
+    properties:
+      hibernate:
+        jdbc:
+          batch_size: 50     # send 50 INSERTs per round trip instead of 1 (P1-T4, ADR-012)
+        order_inserts: true  # group INSERTs by table so batches stay full
+  datasource:
+    hikari:
+      data-source-properties:
+        reWriteBatchedInserts: true  # Postgres driver: a batch becomes one multi-row INSERT
 
 ticketing:
   booking:

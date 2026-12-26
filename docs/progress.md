@@ -401,7 +401,48 @@ Status:
         BUILD SUCCESS; surefire reports 245 run, 0 failures, 0 errors (EventIntegrationTest 27/27,
         EventOptimisticLock 2/2, RoleMatrix 44/44, Venue 18/18); Checkstyle 0.
         Diagrams updated (events built, Event classes, events layer diagram).
-  - [ ] Commit 4b (learner).
+  - [x] Commit 4b (learner): d79e15a. **Part 4b done.**
+- [ ] 4c shows + `show_pricing` + all `show_seats` (via booking `SeatInventory`, ADR-009) in one
+      transaction; seat count = sections x rows x seats; 5,000 seats < 1 s.
+  - [x] EXPLAIN + 2 check questions (2026-12-22): both correct (add-ons in notes Q23). Notes Q22.
+  - [x] Decisions (learner: "go with recommendations"): ADR-012 (rules for times/prices/state,
+        VENUE_NOT_FOUND 400, GET shows → P1-T5, batching settings on).
+  - [x] Tests first (Claude, 2026-12-22): ShowTest 14, EventTest +2, RowLabelsTest 10,
+        SeatInventoryIntegrationTest 5, ShowIntegrationTest 24 (incl. 5,000 seats < 1 s),
+        ShowCreationRollbackIntegrationTest 1, matrix +4 (SCHEDULE_SHOW), Flyway 1-9. Notes Q23.
+        Do not compile until the classes exist.
+  - [x] Build 1 (learner, full code given 2026-12-23): domain + migrations (V8, V9, Show,
+        ShowPrice, ShowStatus, InvalidShowException, Event.ensureAcceptsShows, RowLabels) plus
+        booking API SeatBlock + SeatInventory (tests import them). Check 2026-12-26 (Claude):
+        all typed correctly, formatting only; ShowTest 14, EventTest 14, RowLabelsTest 10,
+        ModuleRules 4, ModuleBoundary 2 → 44/44; Checkstyle 0. Notes Q24.
+  - [x] Red run (learner, 2026-12-26): 30 run, 23 failures, 5 errors. Flyway 1/1 ✅ (V8/V9 apply
+        and Hibernate validate accepts Show + ShowPrice). ShowIntegrationTest 1/24 (only the FK
+        test; others 404: no controller). SeatInventoryIntegrationTest 0/5 (no SeatInventory bean,
+        so the field injection fails for every test). My prediction (5 + 2 green) was wrong:
+        the 403 test needs the controller's @PreAuthorize, 3 constraint tests create a show via
+        HTTP first, and a failed @Autowired field breaks the whole test class.
+  - [x] Build 2 (full code given 2026-12-26): SeatStatus, ShowSeat, JpaSeatInventory
+        (MANDATORY, persist not save → no SELECT per seat, flush at end) + batching in
+        application.yml. No ShowSeatRepository yet (nothing reads seats before P1-T6). Notes Q25.
+        Learner typed all correctly. Check (Claude): SeatInventoryIntegrationTest 5/5, ShowTest 14,
+        RowLabelsTest 10, Flyway 1, ModuleBoundary 2 → 32/32. JpaSeatInventory explained: Q26.
+  - [x] Build 3 (full code given 2026-12-26): ShowRepository, ScheduleShowCommand, ShowView,
+        VenueNotFoundException, ShowRequestInvalidException, ShowService, ScheduleShowRequest,
+        Callers (shared Caller-from-JWT, EventController refactored to use it), ShowController.
+        Notes Q27. Fixed on check: `venuwId` typo in ScheduleShowCommand; EventController refactor
+        to `Callers.of` was not done yet (done by Claude). `./mvnw verify` (Claude) 2026-12-26:
+        BUILD SUCCESS, 304 run, 0 failures (ShowIntegrationTest 24/24 incl. 5,000 seats < 1 s,
+        rollback 1/1, SeatInventory 5/5, RoleMatrix 48/48); Checkstyle 0. Diagrams updated.
+  - [ ] Commit 4c (learner): files staged 2026-12-26, commit not made yet.
+- [ ] 4d break-it + wrap-up.
+  - [x] Drill test written (Claude, 2026-12-26): `booking/SeatBatchingDrillTest`, skipped unless
+        `-Ddrill=true`; 10,000 seats, prints time + Hibernate prepared-statement count. Notes Q28.
+  - [x] Learner drill 2026-12-26 (no prediction written): A off 10,763 ms / 10,000 statements
+        prepared; B on (50, order_inserts, reWrite) 1,537 ms / 1 statement prepared → 7x.
+        Explained in notes Q28.5 (round trips vs per-row work; my "~200 prepared" guess was wrong:
+        one statement is prepared once and reused for every batch).
+  - [ ] Cards `batch-inserts` and `jpa-entity-lifecycle` sections 2-7; quiz; README; PR.
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock

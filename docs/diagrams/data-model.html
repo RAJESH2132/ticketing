@@ -69,7 +69,7 @@
 </table>
 
 <!-- ============================================================ -->
-<h2 id="er">2. Tables and relationships (built: V1-V7)</h2>
+<h2 id="er">2. Tables and relationships (built: V1-V9)</h2>
 <p class="muted">Source of truth: <code>apps/ticketing-app/src/main/resources/db/migration/V*.sql</code>.
    Grouped by module: identity (users and logins), catalog (venues, events). Dotted line = id reference, no foreign key.</p>
 
@@ -81,6 +81,10 @@ erDiagram
     users ||--o{ refresh_tokens : "has sessions (V3)"
     venues ||--|{ venue_sections : "is split into (V6)"
     users |o..o{ events : "organizes (V7, id only, no FK)"
+    events ||--o{ shows : "is performed as (V8)"
+    venues ||--o{ shows : "hosts (V8)"
+    shows ||--|{ show_pricing : "a price per tier (V8)"
+    shows |o..o{ show_seats : "all seats, booking module (V9, id only, no FK)"
 
     users {
         uuid id PK "made in Java"
@@ -147,6 +151,36 @@ erDiagram
         timestamptz created_at
         timestamptz updated_at
     }
+    shows {
+        uuid id PK
+        uuid event_id FK "index (event_id, starts_at)"
+        uuid venue_id FK
+        timestamptz starts_at "future, when created"
+        timestamptz ends_at "CHECK ends_at > starts_at"
+        timestamptz sales_open_at "CHECK sales_open_at <= starts_at"
+        varchar status "CHECK SCHEDULED ON_SALE CANCELLED COMPLETED"
+        bigint version "optimistic lock"
+        timestamptz created_at
+        timestamptz updated_at
+    }
+    show_pricing {
+        uuid show_id PK, FK
+        varchar price_tier PK "CHECK STANDARD PREMIUM VIP"
+        bigint price_minor "CHECK > 0; paise, never a float"
+        varchar currency "3 capital letters, one per show"
+    }
+    show_seats {
+        uuid id PK
+        uuid show_id UK "no FK: booking module"
+        varchar section_name UK "UK show + section + row + seat"
+        varchar row_label UK "A..Z, AA..ZZ, AAA"
+        integer seat_number UK "CHECK > 0"
+        bigint price_minor "copied from the tier price"
+        varchar status "CHECK AVAILABLE HELD BOOKED"
+        uuid hold_booking_id "P1-T7"
+        timestamptz hold_expires_at "P1-T7"
+        bigint version "optimistic lock, P1-T7"
+    }
 </pre>
 </div>
 
@@ -157,6 +191,9 @@ erDiagram
   <tr><td>refresh_tokens.user_id → users.id</td><td>FK</td><td>family_id groups one login's rotated tokens (ADR-005); "my sessions" = families</td></tr>
   <tr><td>venue_sections.venue_id → venues.id</td><td>FK + UNIQUE (venue_id, name)</td><td>the UNIQUE index starts with venue_id, so it also serves FK lookups (notes Q4)</td></tr>
   <tr><td>events.organizer_id → users.id</td><td>nothing in the database (id reference only)</td><td>different modules link by id, no FK (SPEC 0.6, notes Q15); the value always comes from the signed JWT <code>sub</code></td></tr>
+  <tr><td>shows.event_id → events.id, shows.venue_id → venues.id</td><td>FK</td><td>same module; <code>Show</code> holds the ids, not <code>@ManyToOne</code> (aggregates link by id, notes Q22)</td></tr>
+  <tr><td>show_pricing.show_id → shows.id</td><td>FK + PK (show_id, price_tier)</td><td>value objects: <code>@ElementCollection</code>, no id, no repository (notes Q24)</td></tr>
+  <tr><td>show_seats.show_id → shows.id</td><td>nothing in the database (id reference only)</td><td>booking module (SPEC 5.1); written by <code>SeatInventory</code> inside the show's transaction (ADR-009) → all or nothing</td></tr>
 </table>
 
 <!-- ============================================================ -->
@@ -283,6 +320,54 @@ classDiagram
             CONFERENCE
             OTHER
         }
+        class Show {
+            -UUID id
+            -UUID eventId
+            -UUID venueId
+            -Instant startsAt
+            -Instant endsAt
+            -Instant salesOpenAt
+            -ShowStatus status
+            -long version  @Version
+            -Set~ShowPrice~ prices  @ElementCollection
+            +schedule(eventId, venueId, starts, ends, salesOpen, prices, clock)$ Show
+            +pricedTiers() Set~PriceTier~
+            +priceOf(tier) long
+            +getPrices() List~ShowPrice~  read-only copy
+        }
+        class ShowPrice {
+            &lt;&lt;record, embeddable&gt;&gt;
+            PriceTier tier
+            long priceMinor
+            String currency
+        }
+        class ShowStatus {
+            &lt;&lt;enumeration&gt;&gt;
+            SCHEDULED
+            ON_SALE
+            CANCELLED
+            COMPLETED
+        }
+    }
+
+    namespace booking {
+        class ShowSeat {
+            -UUID id
+            -UUID showId
+            -String sectionName
+            -String rowLabel
+            -int seatNumber
+            -long priceMinor
+            -SeatStatus status
+            -long version  @Version
+            +available(showId, section, row, seat, price)$ ShowSeat
+        }
+        class SeatStatus {
+            &lt;&lt;enumeration&gt;&gt;
+            AVAILABLE
+            HELD
+            BOOKED
+        }
     }
 
     User ..> UserStatus
@@ -297,6 +382,13 @@ classDiagram
     Event ..> User : organizerId (id reference)
     Event ..> EventStatus
     Event ..> EventCategory
+    Show ..> Event : eventId (id reference)
+    Show ..> Venue : venueId (id reference)
+    Show "1" *-- "1..*" ShowPrice : prices, ElementCollection
+    Show ..> ShowStatus
+    ShowPrice ..> PriceTier
+    ShowSeat ..> Show : showId (id only, other module)
+    ShowSeat ..> SeatStatus
 </pre>
 </div>
 
@@ -446,59 +538,113 @@ classDiagram
 </pre>
 </div>
 
+<h3>Shows across two modules (4c)</h3>
+<p class="muted">One <code>@Transactional</code> in catalog's <code>ShowService</code>; booking's <code>JpaSeatInventory</code> joins it
+   (<code>MANDATORY</code>). Catalog only sees booking's public <code>SeatInventory</code> + <code>SeatBlock</code>. Check order:
+   403 → 400 body → 404 event → 409 cancelled → 400 venue → 400 times/prices → 400 tiers (ADR-012, notes Q27).</p>
+<div class="card">
+<pre class="mermaid">
+classDiagram
+    direction TB
+
+    namespace catalog_api {
+        class ShowController {
+            &lt;&lt;PreAuthorize ORGANIZER or ADMIN&gt;&gt;
+            +POST /api/v1/events/eventId/shows  201 Location
+        }
+        class ScheduleShowRequest {
+            &lt;&lt;record, validated&gt;&gt;
+            venueId, startsAt, endsAt, salesOpenAt
+            prices  tier, priceMinor gt 0, currency A-Z x3
+            ~toCommand() ScheduleShowCommand
+        }
+        class Callers {
+            ~of(authentication)$ Caller
+        }
+    }
+    namespace catalog_application {
+        class ShowService {
+            +schedule(eventId, command, caller) ShowView  Transactional
+        }
+        class ShowView {
+            &lt;&lt;record&gt;&gt;
+            prices, timezone, seatCount
+        }
+    }
+    namespace catalog_infra {
+        class ShowRepository {
+            &lt;&lt;interface, Spring Data&gt;&gt;
+        }
+    }
+    namespace booking_public_api {
+        class SeatInventory {
+            &lt;&lt;interface&gt;&gt;
+            +generateSeats(showId, blocks) int
+        }
+        class SeatBlock {
+            &lt;&lt;record&gt;&gt;
+            sectionName, rowCount, seatsPerRow, priceMinor
+        }
+    }
+    namespace booking_internal {
+        class JpaSeatInventory {
+            &lt;&lt;Transactional MANDATORY&gt;&gt;
+            persist per seat, flush in batches of 50
+        }
+        class RowLabels {
+            +of(index)$ String  0 A, 26 AA
+        }
+    }
+
+    ShowController ..> ScheduleShowRequest : Valid body
+    ShowController ..> Callers
+    ShowController ..> ShowService
+    ShowService ..> ShowRepository : save show + prices
+    ShowService ..> SeatInventory : generateSeats inside the same transaction
+    ShowService ..> SeatBlock : one per venue section
+    ShowService ..> ShowView
+    JpaSeatInventory ..|> SeatInventory
+    JpaSeatInventory ..> RowLabels
+</pre>
+</div>
+
 <!-- ============================================================ -->
-<h2 id="planned">5. Planned next in P1-T4 (from SPEC 5.1, not built yet)</h2>
-<p class="muted">Dashed box = planned. Moves to section 2 when its migration is merged.
-   4b <code>events</code> is built (section 2); 4c adds <code>shows</code>, <code>show_pricing</code> and
-   <code>show_seats</code> (owned by the booking module, written through <code>SeatInventory</code>, ADR-009).</p>
+<h2 id="planned">5. Planned next (from SPEC 5.1, not built yet)</h2>
+<p class="muted">Dashed box = planned. All P1-T4 tables are built (section 2). Next changes come with
+   P1-T5 (search) and P1-T7 (bookings).</p>
 
 <div class="card planned">
 <pre class="mermaid">
 erDiagram
-    events ||--o{ shows : "is performed as"
-    venues ||--o{ shows : "hosts"
-    shows ||--|{ show_pricing : "has a price per tier"
-    shows ||--|{ show_seats : "generates all seats (booking module)"
+    show_seats ||--o| booking_items : "is held or booked by (P1-T7)"
+    bookings ||--|{ booking_items : "contains (P1-T7)"
 
     events {
-        uuid id PK "built in V7, see section 2"
         tsvector search_vector "added in P1-T5 search"
     }
-    shows {
+    bookings {
         uuid id PK
-        uuid event_id FK
-        uuid venue_id FK
-        timestamptz starts_at
-        timestamptz ends_at
-        timestamptz sales_open_at
-        varchar status "SCHEDULED ON_SALE CANCELLED COMPLETED"
+        uuid user_id "id only, no FK across modules"
+        uuid show_id
+        varchar status "PENDING CONFIRMED CANCELLED EXPIRED FAILED"
+        bigint total_minor
+        timestamptz expires_at
         bigint version
     }
-    show_pricing {
-        uuid show_id PK, FK
-        varchar price_tier PK "STANDARD PREMIUM VIP"
-        bigint price_minor "paise, never a float"
-        varchar currency "INR"
-    }
-    show_seats {
+    booking_items {
         uuid id PK
-        uuid show_id FK, UK "UK show + section + row + seat"
-        varchar section_name UK
-        varchar row_label UK
-        integer seat_number UK
+        uuid booking_id FK
+        uuid show_seat_id "partial UNIQUE WHERE active"
         bigint price_minor
-        varchar status "AVAILABLE HELD BOOKED"
-        uuid hold_booking_id "P1-T7"
-        timestamptz hold_expires_at "P1-T7"
-        bigint version "optimistic lock, P1-T7"
+        boolean active
     }
 </pre>
 </div>
 
 <table>
-  <tr><th>Planned table</th><th>Part</th><th>Key idea it teaches</th></tr>
-  <tr><td>shows, show_pricing</td><td>4c</td><td>one event, many shows; money as minor units</td></tr>
-  <tr><td>show_seats</td><td>4c / 4d</td><td>sections × rows × seats rows in ONE transaction; JDBC batching (5,000 seats &lt; 1 s)</td></tr>
+  <tr><th>Planned</th><th>Task</th><th>Key idea it teaches</th></tr>
+  <tr><td>events.search_vector</td><td>P1-T5</td><td>full-text search, GIN index</td></tr>
+  <tr><td>bookings, booking_items</td><td>P1-T7</td><td>concurrency ladder: pessimistic vs optimistic locking; partial unique index as the last guard</td></tr>
 </table>
 
 <!-- ============================================================ -->
@@ -512,6 +658,10 @@ erDiagram
       <td>V7 <code>events</code> moved from planned to built (dotted id-only link to users);
           <code>Event</code>, <code>EventStatus</code>, <code>EventCategory</code> added to the class diagram;
           new events layer diagram with the status-code order.</td></tr>
+  <tr><td>2026-12-26</td><td>P1-T4 4c</td>
+      <td>V8 <code>shows</code> + <code>show_pricing</code> and V9 <code>show_seats</code> moved to built (seats: id-only link,
+          booking module); <code>Show</code>, <code>ShowPrice</code>, <code>ShowStatus</code>, <code>ShowSeat</code>, <code>SeatStatus</code>
+          added; new cross-module diagram (ShowService → SeatInventory); planned section now shows P1-T5/T7.</td></tr>
 </table>
 
 <script type="module">

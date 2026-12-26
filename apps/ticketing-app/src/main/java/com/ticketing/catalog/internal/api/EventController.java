@@ -1,6 +1,5 @@
 package com.ticketing.catalog.internal.api;
 
-import com.ticketing.catalog.internal.application.Caller;
 import com.ticketing.catalog.internal.application.EventService;
 import com.ticketing.catalog.internal.application.EventView;
 import jakarta.validation.Valid;
@@ -46,18 +45,19 @@ class EventController {
       @RequestHeader(value = "If-Match", required = false) String ifMatch,
       Authentication authentication) {
     EventView view =
-        eventService.update(id, request.toCommand(), parseIfMatch(ifMatch), caller(authentication));
+        eventService.update(
+            id, request.toCommand(), parseIfMatch(ifMatch), Callers.of(authentication));
     return withEtag(view);
   }
 
   @PostMapping("/{id}/publish")
   ResponseEntity<EventView> publish(@PathVariable UUID id, Authentication authentication) {
-    return withEtag(eventService.publish(id, caller(authentication)));
+    return withEtag(eventService.publish(id, Callers.of(authentication)));
   }
 
   @PostMapping("/{id}/cancel")
   ResponseEntity<EventView> cancel(@PathVariable UUID id, Authentication authentication) {
-    return withEtag(eventService.cancel(id, caller(authentication)));
+    return withEtag(eventService.cancel(id, Callers.of(authentication)));
   }
 
   // ---------- helpers ----------
@@ -69,15 +69,6 @@ class EventController {
 
   private static String etag(EventView view) {
     return "\"" + view.version() + "\"";
-  }
-
-  /** Who is calling: user id from the signed token, admin from its roles. */
-  private static Caller caller(Authentication authentication) {
-    Jwt jwt = (Jwt) authentication.getPrincipal();
-    boolean admin =
-        authentication.getAuthorities().stream()
-            .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
-    return new Caller(UUID.fromString(jwt.getSubject()), admin);
   }
 
   /**

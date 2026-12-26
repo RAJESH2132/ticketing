@@ -98,6 +98,13 @@ public class Event {
     return organizerId.equals(userId);
   }
 
+  /** Shows may be added to DRAFT and PUBLISHED events, never to a CANCELLED one (ADR-012). */
+  public void ensureAcceptsShows() {
+    if (status == EventStatus.CANCELLED) {
+      throw new IllegalEventStateException("Cannot add shows to an event that is " + status);
+    }
+  }
+
   public UUID getId() {
     return id;
   }
