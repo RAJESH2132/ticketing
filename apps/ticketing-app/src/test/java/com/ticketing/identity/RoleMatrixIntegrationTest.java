@@ -77,7 +77,9 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
          "startsAt": "2099-01-20T13:30:00Z", "endsAt": "2099-01-20T16:30:00Z",
          "salesOpenAt": "2099-01-01T04:30:00Z",
          "prices": [{"tier": "STANDARD", "priceMinor": 150000, "currency": "INR"}]}
-        """);
+        """),
+    // P1-T5 5a: public detail; an id nobody has → 404 for everyone, anonymous included (ADR-013)
+    GET_EVENT("GET", "/api/v1/events/{random}", null);
 
     final String method;
     final String path;
@@ -114,7 +116,8 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
             row(Endpoint.UPDATE_EVENT, 401, 403, 404, 404),
             row(Endpoint.PUBLISH_EVENT, 401, 403, 404, 404),
             row(Endpoint.CANCEL_EVENT, 401, 403, 404, 404),
-            row(Endpoint.SCHEDULE_SHOW, 401, 403, 404, 404))
+            row(Endpoint.SCHEDULE_SHOW, 401, 403, 404, 404),
+            row(Endpoint.GET_EVENT, 404, 404, 404, 404))
         .flatMap(rows -> rows);
   }
 

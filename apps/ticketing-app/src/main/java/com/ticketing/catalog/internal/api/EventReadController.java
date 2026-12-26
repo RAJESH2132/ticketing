@@ -1,0 +1,42 @@
+package com.ticketing.catalog.internal.api;
+
+import com.ticketing.catalog.internal.application.EventQueryService;
+import com.ticketing.catalog.internal.application.EventView;
+import java.util.UUID;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ResponseEntity;
+import org.springframework.security.core.Authentication;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+import org.springframework.web.context.request.WebRequest;
+
+/**
+ * Public reads of events. A separate class because EventController has a class-level @PreAuthorize
+ * (organizers and admins only), which would block anonymous readers.
+ */
+@RestController
+@RequestMapping("/api/v1/events")
+class EventReadController {
+  private final EventQueryService eventQueryService;
+
+  EventReadController(EventQueryService eventQueryService) {
+    this.eventQueryService = eventQueryService;
+  }
+
+  /**
+   * authentication is null for anonymous callers. If-None-Match equal to the current ETag → 304
+   * without a body, so the client reuses its copy.
+   */
+  @GetMapping("/{id}")
+  ResponseEntity<EventView> get(
+      @PathVariable UUID id, Authentication authentication, WebRequest request) {
+    EventView view = eventQueryService.get(id, Callers.ofNullable(authentication));
+    String etag = "\"" + view.version() + "\"";
+    if (request.checkNotModified(etag)) { // compares with the request's If-None-Match
+      return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
+    }
+    return ResponseEntity.ok().eTag(etag).body(view);
+  }
+}

@@ -1,6 +1,9 @@
 # Progress
 
-## Current: Phase 1, P1-T4 Catalog write side (started 2026-12-14, branch `phase1/catalog-write`). P1-T3 done (PR #7, 91a9eaf)
+## Current: Phase 1, P1-T5 Catalog read side (started 2026-12-26, branch `phase1/catalog-read`). P1-T4 done (PR #8, 71ace60, 2026-12-26)
+
+Revision plan (learner, 2026-12-26): revise task by task (P1-T1 … P1-T12) after Phase 1 is
+complete, using the notes, docs/review-queue.md, the playbook cards and the diagrams.
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -450,7 +453,8 @@ Status:
         Q29.1; all 6 added to docs/review-queue.md to re-answer from memory.
   - [x] README (Claude, 2026-12-26): status line, P1-T4 feature row, Catalog API table,
         Measured results (drill + 5,000-seat test, with hardware), diagram link, what's next.
-  - [ ] Commit docs; push branch; PR phase1/catalog-write → main (check gh account first).
+  - [x] Docs commit 6ffd1ca; branch pushed with git push (RAJESH2132 remote), 2026-12-26.
+  - [x] PR #8 phase1/catalog-write → main, squash-merged as 71ace60 (2026-12-26). **P1-T4 done.**
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock
@@ -467,3 +471,26 @@ verified in the browser on 2026-12-13. Not SPEC P1-T11 (that stays `frontend/` i
 
 "Read docs/progress.md and the current phase in section 8 of SPEC.md. Summarize where we
 are and continue with the next task."
+
+## P1-T5 Catalog read side and the N+1 drill
+
+Plan (4 parts, proposed 2026-12-26):
+- 5a search + detail: V10 `search_vector` (generated, GIN) + `events (status, category)` index;
+  `GET /events/{id}` public with ETag / 304; who may see DRAFT events.
+- 5b N+1 drill first (venues list with plain lazy loading → count queries; a deliberate
+  `LazyInitializationException`), then `GET /events`: filters q, city, category, from, to; keyset
+  cursor; DTO projection; query-count assertions; stability under inserts.
+- 5c `GET /events/{id}/shows` (deferred by ADR-012); seed ~2,000 events + 5,000 shows; EXPLAIN
+  before/after each index.
+- 5d cards lazy-vs-eager, n-plus-one, keyset-pagination, indexing-basics; quiz; README; PR.
+
+Status:
+- [x] Step 1 EXPLAIN (2026-12-26): notes p1-t5 Q1; both check answers correct (add-ons in Q1.8).
+- [x] 5a decisions (learner: "go with recommendations"): ADR-013. Notes Q2.
+- [x] 5a tests first (Claude, 2026-12-26): EventReadIntegrationTest 14, matrix +4 (GET_EVENT),
+      Flyway 1-10. Compile OK (HTTP only).
+- [x] 5a build (learner): V10, SecurityConfig permitAll GET /api/v1/events/*, read service +
+      controller (ETag/304, optional caller). Full code given 2026-12-26; notes Q3 (short) and Q4 (line by line,
+      learner did not know most parts). Learner run 2026-12-26: EventRead 14, Event 27,
+      RoleMatrix 52, Flyway 1 → 94/94 green.
+- [ ] 5a full verify + commit (learner).

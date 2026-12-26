@@ -68,6 +68,9 @@ class SecurityConfig {
                 .requestMatchers(HttpMethod.GET, "/api/v1/venues") // public catalog: anyone reads
                 .permitAll()
                 .requestMatchers(
+                    HttpMethod.GET, "/api/v1/events/*") // public event detail (ADR-013)
+                .permitAll()
+                .requestMatchers(
                     "/actuator/health",
                     "/.well-known/jwks.json",
                     "/error",
