@@ -5,9 +5,13 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.UUID;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.boot.testcontainers.service.connection.ServiceConnection;
+import org.springframework.http.HttpStatus;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
@@ -169,6 +173,39 @@ public abstract class PostgresIntegrationTest {
     String header = setCookieHeader(response, name);
     int end = header.indexOf(';');
     return header.substring(name.length() + 1, end < 0 ? header.length() : end);
+  }
+
+  @Autowired private JdbcTemplate supportJdbc;
+
+  /**
+   * P1-T4+: registers a fresh user (gets USER), grants the extra roles straight in the database,
+   * logs in and returns the access token. e.g. tokenWithRoles("ORGANIZER").
+   */
+  protected String tokenWithRoles(String... extraRoles) throws IOException, InterruptedException {
+    String email = "user-" + UUID.randomUUID() + "@example.com";
+    String password = "correct horse battery";
+    HttpResponse<String> registered =
+        postJson(
+            "/api/v1/auth/register",
+            """
+            {"email": "%s", "password": "%s", "displayName": "Test User"}
+            """
+                .formatted(email, password));
+    if (registered.statusCode() != HttpStatus.CREATED.value()) {
+      throw new AssertionError("register failed: " + registered.body());
+    }
+    UUID userId = UUID.fromString(jsonField(registered.body(), "id"));
+    for (String role : extraRoles) {
+      supportJdbc.update("INSERT INTO user_roles (user_id, role) VALUES (?, ?)", userId, role);
+    }
+    HttpResponse<String> login =
+        postJson(
+            "/api/v1/auth/login",
+            """
+            {"email": "%s", "password": "%s"}
+            """
+                .formatted(email, password));
+    return jsonField(login.body(), "accessToken");
   }
 
   /** Full URL of a path on the running app, e.g. appUrl("/oauth2/authorization/google"). */

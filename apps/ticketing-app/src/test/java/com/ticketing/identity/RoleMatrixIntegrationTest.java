@@ -42,7 +42,42 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
     JWKS("GET", "/.well-known/jwks.json", null),
     MY_SESSIONS("GET", "/api/v1/users/me/sessions", null),
     // {random}: an id nobody owns → every logged-in caller gets 404, whatever the role (3c)
-    REVOKE_SESSION("DELETE", "/api/v1/users/me/sessions/{random}", null);
+    REVOKE_SESSION("DELETE", "/api/v1/users/me/sessions/{random}", null),
+    // P1-T4 4a: catalog
+    LIST_VENUES("GET", "/api/v1/venues", null),
+    CREATE_VENUE(
+        "POST",
+        "/api/v1/venues",
+        """
+        {"name": "Matrix Hall", "city": "Pune", "address": "1 Main Road",
+         "timezone": "Asia/Kolkata",
+         "sections": [{"name": "Stalls", "rowCount": 2, "seatsPerRow": 3, "priceTier": "STANDARD"}]}
+        """),
+    // P1-T4 4b: events. {random}: an event nobody owns → 404 for every role allowed to try
+    CREATE_EVENT(
+        "POST",
+        "/api/v1/events",
+        """
+        {"title": "Matrix Event", "description": "x", "category": "MUSIC"}
+        """),
+    UPDATE_EVENT(
+        "PUT",
+        "/api/v1/events/{random}",
+        """
+        {"title": "Matrix Event", "description": "x", "category": "MUSIC"}
+        """),
+    PUBLISH_EVENT("POST", "/api/v1/events/{random}/publish", null),
+    CANCEL_EVENT("POST", "/api/v1/events/{random}/cancel", null),
+    // P1-T4 4c: a valid body, so validation passes and the missing event decides (404)
+    SCHEDULE_SHOW(
+        "POST",
+        "/api/v1/events/{random}/shows",
+        """
+        {"venueId": "6f1c2a3b-0000-4000-8000-000000000001",
+         "startsAt": "2099-01-20T13:30:00Z", "endsAt": "2099-01-20T16:30:00Z",
+         "salesOpenAt": "2099-01-01T04:30:00Z",
+         "prices": [{"tier": "STANDARD", "priceMinor": 150000, "currency": "INR"}]}
+        """);
 
     final String method;
     final String path;
@@ -72,7 +107,14 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
             row(Endpoint.GRANT_ROLE, 401, 403, 403, 204),
             row(Endpoint.JWKS, 200, 200, 200, 200),
             row(Endpoint.MY_SESSIONS, 401, 200, 200, 200),
-            row(Endpoint.REVOKE_SESSION, 401, 404, 404, 404))
+            row(Endpoint.REVOKE_SESSION, 401, 404, 404, 404),
+            row(Endpoint.LIST_VENUES, 200, 200, 200, 200),
+            row(Endpoint.CREATE_VENUE, 401, 403, 201, 201),
+            row(Endpoint.CREATE_EVENT, 401, 403, 201, 201),
+            row(Endpoint.UPDATE_EVENT, 401, 403, 404, 404),
+            row(Endpoint.PUBLISH_EVENT, 401, 403, 404, 404),
+            row(Endpoint.CANCEL_EVENT, 401, 403, 404, 404),
+            row(Endpoint.SCHEDULE_SHOW, 401, 403, 404, 404))
         .flatMap(rows -> rows);
   }
 

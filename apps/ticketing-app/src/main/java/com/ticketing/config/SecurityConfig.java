@@ -65,6 +65,8 @@ class SecurityConfig {
                     "/api/v1/auth/refresh",
                     "/api/v1/auth/logout")
                 .permitAll()
+                .requestMatchers(HttpMethod.GET, "/api/v1/venues") // public catalog: anyone reads
+                .permitAll()
                 .requestMatchers(
                     "/actuator/health",
                     "/.well-known/jwks.json",

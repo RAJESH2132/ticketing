@@ -1,6 +1,6 @@
 # Progress
 
-## Current: Phase 1, P1-T3 Authorization in progress (3a fdb5ad4, 3b 2b98269 done; 3a-3c done (cae6c0e), 152 tests; 3d break-it drills). P1-T2 done (PR #6, 71b9454)
+## Current: Phase 1, P1-T4 Catalog write side (started 2026-12-14, branch `phase1/catalog-write`). P1-T3 done (PR #7, 91a9eaf)
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -218,7 +218,7 @@ Open weak spots: see `docs/review-queue.md` (15 items, several quiz answers give
   registrations in Google Cloud and Microsoft Entra); local dev and tests use mock-oauth2-server.
   Ask the learner when we get there.
 
-### P1-T3 Authorization (CURRENT, branch `phase1/authorization`)
+### P1-T3 Authorization (DONE, PR #7, 91a9eaf)
 
 Plan (4 parts, ~3-4 sessions; agreed with the learner 2026-12-11):
 - 3a real roles: migration `user_roles` (SPEC 5: user_id, role USER/ORGANIZER/ADMIN, PK both);
@@ -301,9 +301,156 @@ Status:
   - [x] Card `rbac-and-ownership.md` sections 2-4, 6 and 7 written by Claude at the learner's request (2026-12-13); card complete. Interview line → review queue.
   - [x] Quiz answered by Claude at the learner's request; all 3 → review queue (notes Q15).
   - [x] README feature table (auth rows were still "Planned" after P1-T1/T2) + playbook index Phase 1.
-  - [ ] Final verify, commit, push, PR.
+  - [x] verify 152 tests green; docs commit df5f57e; PR #7 squash-merged into main as 91a9eaf (2026-12-13). **P1-T3 done.**
   - Drills: 1 IDOR by hand (curl), 2 remove ownership check (revokeFamily), 3 remove
     @EnableMethodSecurity, 4 role escalation via register body + self-grant (curl).
+
+### P1-T4 Catalog write side (CURRENT, branch `phase1/catalog-write`)
+
+Plan (4 parts, proposed 2026-12-14):
+- 4a `catalog` module; V6 `venues` + `venue_sections`; `POST/GET /venues` (ADMIN or ORGANIZER).
+- 4b events: create/update (owner or ADMIN, If-Match), state machine DRAFT -> PUBLISHED ->
+  CANCELLED; role matrix rows + IDOR test (ADR-008).
+- 4c shows + `show_pricing` + all `show_seats` in one transaction; seat count = sections x rows x
+  seats; 5,000 seats < 1 s.
+- 4d break-it 10,000 seats default vs `batch_size` + `order_inserts` (record both); cards
+  `jpa-entity-lifecycle`, `batch-inserts`; quiz; PR.
+
+Status:
+- [x] Step 1 EXPLAIN (2026-12-14); both check questions correct (notes Q1, with interview add-ons).
+- [x] Decision (learner: "go as per industry standards"): option A, booking facade
+      `SeatInventory` called inside the catalog's transaction (`MANDATORY`) -> ADR-009.
+      Open for P1-T7: booking needs show facts without a booking -> catalog cycle.
+- [x] Step 2 CARD: `jpa-entity-lifecycle.md` and `batch-inserts.md` section 1.
+- [x] 4a tests first (Claude, 2026-12-14): `catalog/VenueIntegrationTest` (16: create with
+      sections + DB rows, ADMIN may create, client id ignored, anonymous list; 400 blank name,
+      bad timezone, no sections, rows/seats 0 with nested field paths, duplicate section name,
+      unknown tier; 403 USER, 401 anonymous; V6 constraints: rows > 0, tier CHECK, UNIQUE
+      (venue_id, name), same name in another venue OK, FK). Matrix + LIST_VENUES (200 x4) and
+      CREATE_VENUE (401/403/201/201). Flyway expects 1-6. Base helper `tokenWithRoles(...)`.
+      Test-compile OK.
+- [x] Decision (learner: "what do you suggest, as per industry standards"): GET /venues returns
+      the 7.2 envelope `{items, nextCursor: null}` now, real keyset later -> ADR-010, notes Q5.
+      Test updated + 1 new envelope test (venue tests now 18).
+- [x] 4a red run (learner, 2026-12-14; first try had Docker off, notes Q3): 46 run, 25 red
+      (19 failures + 6 errors) = venue 17/17, matrix 7 new rows, Flyway. All 21 old matrix
+      rows green. Matches the prediction (Claude miscounted the venue tests as 16).
+- [ ] 4a build (learner): V6 -> entities (+ `VenueTest` unit test first) -> service ->
+      controller + DTOs -> security rule.
+  - [ ] Step 1 V6 `venues` + `venue_sections` (learner wrote a, b; Claude filled/fixed c-h on
+        request, notes Q4: missing REFERENCES, UNIQUE (id, venue_id) -> (venue_id, name)).
+        Run (learner, 2026-12-14): Flyway + 5 DB-constraint tests → Tests run: 6, Failures: 0,
+        Errors: 0, BUILD SUCCESS. **Step 1 done.**
+  - [x] Step 2 entities. Tests first (Claude): `catalog/internal/domain/VenueTest` (9 plain unit
+        tests: id + timestamps at create, both sides linked on add/remove, unmodifiable list,
+        capacity 260, duplicate name and rows/seats <= 0 rejected, equals by id).
+        `PriceTier`, `VenueSection`, `Venue` typed by the learner; review found
+        `@OneToMany(optional = false)` (does not compile), missing mappedBy/cascade/
+        orphanRemoval, constructor forgot `priceTier`; full code given in chat on request
+        (2026-12-15), learner typed it. Hibernate 7.4 maps `ZoneId` as text natively.
+        Runs (learner, 2026-12-15): `VenueTest` Tests run: 9, Failures: 0, Errors: 0;
+        Flyway + DB constraints Tests run: 6, Failures: 0, Errors: 0 (`ddl-auto: validate`
+        accepts the entities). **Step 2 done.**
+  - [x] Step 3 `VenueRepository` + `VenueService` (command/view records, fetch join for the
+        list). Explained + skeleton given 2026-12-15. Learner typed the repository and
+        `CreateVenueCommand` (correct); found the step confusing and asked Claude to write the
+        rest: `VenueView` blanks filled, `VenueService` written. Check (Claude, 2026-12-15):
+        compiles, `VenueTest` 9/9, `ModuleBoundaryTest` 2/2, 0 Checkstyle violations.
+        Detailed revision notes: notes Q7 (flow, file by file, entity states, 4 check questions).
+        **Step 3 done.**
+  - [ ] Step 4 controller + request DTOs (Bean Validation, nested @Valid, unique section names,
+        timezone check) + security rule (GET public, POST ORGANIZER/ADMIN). Turns the 18
+        HTTP venue tests + 7 matrix rows green.
+    - [x] Pieces 1-3 (2026-12-17): learner typed `ValidTimezone` (a, b correct; Claude fixed
+          `groups default` → `groups() default`); Claude created/filled `UniqueSectionNames`
+          and `CreateVenueRequest` on request. Compiles, `VenueTest` 9/9, Checkstyle 0.
+          Detailed notes Q9 (custom constraint anatomy, @AssertTrue vs annotation, 3 layers).
+    - [x] Pieces 4-6 (2026-12-20): learner typed `VenuePageResponse` (correct),
+          `VenueController`, `SecurityConfig`; Claude fixed on request (notes Q10.1): role
+          ADMIN only → ORGANIZER+ADMIN, `@Validated` → `@Valid`, class-name case, blanks, GET
+          matcher placed before the auth matchers' `.permitAll()`. Check without Docker:
+          compiles, unit + architecture tests 15/15, Checkstyle 0. Detailed notes Q10.
+    - [x] Full verify (learner, 2026-12-20): surefire reports 188 run, 0 failures, 0 errors
+          (VenueIntegrationTest 18/18, RoleMatrixIntegrationTest 28/28). Commit 52c1050
+          (learner). **Part 4a done.**
+- [x] Diagrams (2026-12-21, learner's request): `docs/diagrams/data-model.html` (ER of V1-V6,
+      entity class diagram, catalog layer diagram, planned P1-T4 tables, changelog). Kept up
+      to date after every part that changes tables, entities or relationships.
+- [ ] 4b events: V7 `events`; create/update (ORGANIZER owner or ADMIN, If-Match +
+      `@Version`); state machine DRAFT -> PUBLISHED -> CANCELLED (illegal → domain exception,
+      unit-tested); matrix rows + IDOR test (ADR-008: organizer A edits B's event → 404).
+  - [x] EXPLAIN + 2 check questions (2026-12-21): Q1 partial (missing "lost update" and
+        reload-and-retry → review queue), Q2 correct. Notes Q12.
+  - [x] Decision (learner: "industry standard"): ADR-011, stale If-Match 412 CONFLICT_VERSION,
+        missing If-Match 428 PRECONDITION_REQUIRED, illegal state 409 EVENT_STATE_INVALID.
+        No new card: state machine and optimistic locking cards come in P1-T7/T8 (SPEC).
+  - [x] Tests first (Claude, 2026-12-21): `EventTest` (12 unit), `EventIntegrationTest` (26
+        HTTP), `EventOptimisticLockIntegrationTest` (2, @Version + dirty checking), matrix +16
+        rows, Flyway 1-7. Do not compile until the domain classes exist. Notes Q13.
+  - [x] Build 1 (learner): V7 + `EventStatus`, `EventCategory`, `IllegalEventStateException`,
+        `Event`, `EventRepository` → `EventTest` 12/12. Red run 2026-12-21: 74 run, 39 failed
+        (EventIntegrationTest 27/27 and 12 new matrix rows fail: no controller yet; lock 2/2,
+        Flyway 1/1 pass). Notes Q14; questions Q15 (organizer_id), Q16 (venue/event/show).
+  - [x] Build 2: service (ownership, If-Match, exception translation) + exceptions + handler.
+        2a full code (Caller, EventDetailsCommand, EventView, 4 exceptions, 412 handler);
+        2b EventService blanks (learner typed; all correct, only formatting). Check 2026-12-21:
+        EventTest 12, ModuleRulesTest 4, ModuleBoundaryTest 2 → 18/18; Checkstyle 0. Notes Q17, Q18.
+  - [x] Build 3: request DTO, controller (ETag, If-Match). No SecurityConfig change needed
+        (all event writes are authenticated). 3a `EventRequest` full code; 3b `EventController`
+        blanks (learner, all correct). Notes Q19-Q21. Learner `./mvnw verify` 2026-12-22:
+        BUILD SUCCESS; surefire reports 245 run, 0 failures, 0 errors (EventIntegrationTest 27/27,
+        EventOptimisticLock 2/2, RoleMatrix 44/44, Venue 18/18); Checkstyle 0.
+        Diagrams updated (events built, Event classes, events layer diagram).
+  - [x] Commit 4b (learner): d79e15a. **Part 4b done.**
+- [ ] 4c shows + `show_pricing` + all `show_seats` (via booking `SeatInventory`, ADR-009) in one
+      transaction; seat count = sections x rows x seats; 5,000 seats < 1 s.
+  - [x] EXPLAIN + 2 check questions (2026-12-22): both correct (add-ons in notes Q23). Notes Q22.
+  - [x] Decisions (learner: "go with recommendations"): ADR-012 (rules for times/prices/state,
+        VENUE_NOT_FOUND 400, GET shows → P1-T5, batching settings on).
+  - [x] Tests first (Claude, 2026-12-22): ShowTest 14, EventTest +2, RowLabelsTest 10,
+        SeatInventoryIntegrationTest 5, ShowIntegrationTest 24 (incl. 5,000 seats < 1 s),
+        ShowCreationRollbackIntegrationTest 1, matrix +4 (SCHEDULE_SHOW), Flyway 1-9. Notes Q23.
+        Do not compile until the classes exist.
+  - [x] Build 1 (learner, full code given 2026-12-23): domain + migrations (V8, V9, Show,
+        ShowPrice, ShowStatus, InvalidShowException, Event.ensureAcceptsShows, RowLabels) plus
+        booking API SeatBlock + SeatInventory (tests import them). Check 2026-12-26 (Claude):
+        all typed correctly, formatting only; ShowTest 14, EventTest 14, RowLabelsTest 10,
+        ModuleRules 4, ModuleBoundary 2 → 44/44; Checkstyle 0. Notes Q24.
+  - [x] Red run (learner, 2026-12-26): 30 run, 23 failures, 5 errors. Flyway 1/1 ✅ (V8/V9 apply
+        and Hibernate validate accepts Show + ShowPrice). ShowIntegrationTest 1/24 (only the FK
+        test; others 404: no controller). SeatInventoryIntegrationTest 0/5 (no SeatInventory bean,
+        so the field injection fails for every test). My prediction (5 + 2 green) was wrong:
+        the 403 test needs the controller's @PreAuthorize, 3 constraint tests create a show via
+        HTTP first, and a failed @Autowired field breaks the whole test class.
+  - [x] Build 2 (full code given 2026-12-26): SeatStatus, ShowSeat, JpaSeatInventory
+        (MANDATORY, persist not save → no SELECT per seat, flush at end) + batching in
+        application.yml. No ShowSeatRepository yet (nothing reads seats before P1-T6). Notes Q25.
+        Learner typed all correctly. Check (Claude): SeatInventoryIntegrationTest 5/5, ShowTest 14,
+        RowLabelsTest 10, Flyway 1, ModuleBoundary 2 → 32/32. JpaSeatInventory explained: Q26.
+  - [x] Build 3 (full code given 2026-12-26): ShowRepository, ScheduleShowCommand, ShowView,
+        VenueNotFoundException, ShowRequestInvalidException, ShowService, ScheduleShowRequest,
+        Callers (shared Caller-from-JWT, EventController refactored to use it), ShowController.
+        Notes Q27. Fixed on check: `venuwId` typo in ScheduleShowCommand; EventController refactor
+        to `Callers.of` was not done yet (done by Claude). `./mvnw verify` (Claude) 2026-12-26:
+        BUILD SUCCESS, 304 run, 0 failures (ShowIntegrationTest 24/24 incl. 5,000 seats < 1 s,
+        rollback 1/1, SeatInventory 5/5, RoleMatrix 48/48); Checkstyle 0. Diagrams updated.
+  - [x] Commit 4c: 643d225 (made by Claude at the learner's request, 2026-12-26). **Part 4c done.**
+- [ ] 4d break-it + wrap-up.
+  - [x] Drill test written (Claude, 2026-12-26): `booking/SeatBatchingDrillTest`, skipped unless
+        `-Ddrill=true`; 10,000 seats, prints time + Hibernate prepared-statement count. Notes Q28.
+  - [x] Learner drill 2026-12-26 (no prediction written): A off 10,763 ms / 10,000 statements
+        prepared; B on (50, order_inserts, reWrite) 1,537 ms / 1 statement prepared → 7x.
+        Explained in notes Q28.5 (round trips vs per-row work; my "~200 prepared" guess was wrong:
+        one statement is prepared once and reused for every batch).
+  - [x] Commits: 4c 643d225, drill 4110203 (Claude, at the learner's request).
+  - [x] Cards drafted by Claude 2026-12-26 (learner chose "draft, I review"): `batch-inserts`
+        sections 2-7 and `jpa-entity-lifecycle` sections 2-7 (section 1 corrected: cascade ALL,
+        EventService.update, show prices as value objects). Learner: "cards OK" (2026-12-26).
+  - [x] Quiz (6 questions, 2026-12-26): learner asked Claude to answer; model answers in notes
+        Q29.1; all 6 added to docs/review-queue.md to re-answer from memory.
+  - [x] README (Claude, 2026-12-26): status line, P1-T4 feature row, Catalog API table,
+        Measured results (drill + 5,000-seat test, with hardware), diagram link, what's next.
+  - [ ] Commit docs; push branch; PR phase1/catalog-write → main (check gh account first).
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock
@@ -312,9 +459,9 @@ verified in the browser on 2026-12-13. Not SPEC P1-T11 (that stays `frontend/` i
 ### Next, in order
 
 1. (done) P0-T5 PR #4 squash-merged as 1f0d05e; merge was blocked while `build` ran (ruleset works).
-2. (done) P1-T1 PR #5 (9e6fa73), P1-T2 PR #6 (71b9454).
-3. Now: P1-T3 (see the section above). Branch: `git switch main && git pull && git switch -c phase1/authorization` (if not done yet).
-4. Learner: re-answer the review-queue questions (5 new P1-T2 rows) in a day or two.
+2. (done) P1-T1 PR #5 (9e6fa73), P1-T2 PR #6 (71b9454), P1-T3 PR #7 (91a9eaf).
+3. Now: P1-T4 (see the section above). ADR-008: events join the role matrix + a two-user IDOR test.
+4. Learner: re-answer the review-queue questions (P1-T2 rows + 7 new P1-T3 rows) in a day or two.
 
 ### Resume prompt
 
