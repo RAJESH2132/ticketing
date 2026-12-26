@@ -28,6 +28,17 @@
 
 ### 5a. Evidence
 
+Drill `SeatBatchingDrillTest`, 10,000 seats in one transaction, 2026-12-26 (Docker Desktop on
+Windows, Testcontainers Postgres 18):
+
+| Settings | Time | Statements prepared | Round trips |
+| --- | --- | --- | --- |
+| Default: `batch_size` 0, `order_inserts` false, `reWriteBatchedInserts` false | 10,763 ms | 10,000 | 10,000 |
+| `batch_size` 50, `order_inserts` true, `reWriteBatchedInserts` true | 1,537 ms | 1 | ~200 |
+
+7x faster. Not 50x: batching removes round trips, not per-row work (object creation, dirty checking
+at flush, two index updates and WAL per row).
+
 ### 5b. Break-it drills
 
 1. **10,000 seats, default settings vs batching** (part 4d): record both times.

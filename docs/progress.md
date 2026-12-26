@@ -434,7 +434,7 @@ Status:
         to `Callers.of` was not done yet (done by Claude). `./mvnw verify` (Claude) 2026-12-26:
         BUILD SUCCESS, 304 run, 0 failures (ShowIntegrationTest 24/24 incl. 5,000 seats < 1 s,
         rollback 1/1, SeatInventory 5/5, RoleMatrix 48/48); Checkstyle 0. Diagrams updated.
-  - [ ] Commit 4c (learner): files staged 2026-12-26, commit not made yet.
+  - [x] Commit 4c: 643d225 (made by Claude at the learner's request, 2026-12-26). **Part 4c done.**
 - [ ] 4d break-it + wrap-up.
   - [x] Drill test written (Claude, 2026-12-26): `booking/SeatBatchingDrillTest`, skipped unless
         `-Ddrill=true`; 10,000 seats, prints time + Hibernate prepared-statement count. Notes Q28.
