@@ -38,3 +38,9 @@ Questions to re-answer from memory later. Remove an item once you answer it well
 | 2026-12-13 | Stateless tokens | Roles in the token vs per-request lookup: gain, cost, and how to make a removed admin lose access immediately | P1-T3 quiz Q2 answered by Claude (notes p1-t3 Q15) |
 | 2026-12-13 | IDOR | `findById(id)` + `hasRole('USER')` on `GET /bookings/{id}`, matrix green: what's wrong, the attack, the fix, the test that catches it | P1-T3 quiz Q3 answered by Claude (notes p1-t3 Q15) |
 | 2026-12-21 | Optimistic locking | Alice and Bob edit version 3; Alice saves (v4); Bob sends If-Match: 3. Name the problem this prevents, what Bob gets, and what Bob does next | P1-T4 4b check question 1 partial: missing the term "lost update" and the reload-and-retry step (notes p1-t4 Q12) |
+| 2026-12-26 | JPA | Service never calls save() but the title changes in the DB: why, and what SQL exactly? | P1-T4 quiz answered by Claude (notes p1-t4 Q29) |
+| 2026-12-26 | Optimistic locking | Two editors from version 3: what does each get back, and which two guards prevent the lost update? | P1-T4 quiz answered by Claude (notes p1-t4 Q29) |
+| 2026-12-26 | Batching | Why no batching with IDENTITY; what we did; drill numbers and why 7x not 50x | P1-T4 quiz answered by Claude (notes p1-t4 Q29) |
+| 2026-12-26 | Modules | show_seats in booking with no FK to shows: why, and how is "no show without seats" still guaranteed? | P1-T4 quiz answered by Claude (notes p1-t4 Q29) |
+| 2026-12-26 | Security | Bob POSTs a show to Alice's event: status, why not 403, where decided | P1-T4 quiz answered by Claude (notes p1-t4 Q29) |
+| 2026-12-26 | JPA modelling | Venue sections via @OneToMany + cascade, but Show stores eventId: why the different choice? | P1-T4 quiz answered by Claude (notes p1-t4 Q29) |

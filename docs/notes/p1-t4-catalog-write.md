@@ -1515,3 +1515,94 @@ context), and Postgres COPY for millions of rows."
 
 ### 28.6 Prediction
 The learner ran without writing a prediction first (allowed; next drill: predict first).
+
+## Q29. P1-T4 quiz (2026-12-26)
+
+Six interview-style questions on the whole task. Learner answers in own words; grading and
+interview add-ons recorded below.
+
+1. An organizer loads an event, changes the title and the service never calls `save()`. Why is the
+   change still written, and what exact SQL does Hibernate send?
+2. Two organizers edit the same event at the same time from version 3. Walk through what each one
+   gets back, and which two guards make sure no change is lost.
+3. Why can't Hibernate batch INSERTs with IDENTITY ids, and what did we do instead? What did the
+   drill measure, and why was it 7x and not 50x?
+4. Why is `show_seats` in the booking module with no foreign key to `shows`, and how do we still
+   guarantee there is never a show without its seats?
+5. Organizer Bob sends `POST /events/{alice's event}/shows`. What status does he get, why that one
+   and not 403, and where in the code is it decided?
+6. Venue sections use `@OneToMany` + cascade + orphanRemoval, but shows store `eventId` instead of
+   being a list inside `Event`. Why the different choice?
+
+### 29.1 Model answers (written by Claude at the learner's request, 2026-12-26)
+
+The learner asked for the answers instead of answering. All six go to the review queue: re-answer
+them from memory before the P1-T4 PR is forgotten (and before interviews).
+
+**1. Dirty checking.**
+`EventService.update` loads the event with `findById`, so it is **managed**: it sits in the
+persistence context, and Hibernate keeps a snapshot of the values it loaded. At flush (our
+explicit `events.flush()`, or commit) Hibernate compares each managed entity with its snapshot;
+the title differs, so it writes it. `save()` is only needed for NEW objects.
+SQL: `UPDATE events SET category = ?, created_at = ?, description = ?, organizer_id = ?, status = ?,
+title = ?, updated_at = ?, version = 4 WHERE id = ? AND version = 3`. By default Hibernate writes
+ALL mapped columns, not only the changed one (`@DynamicUpdate` would change that); the version is
+raised by one, and the old version is in the WHERE because of `@Version`.
+
+**2. Lost update.**
+Both loaded version 3, so both send `If-Match: "3"`.
+- Alice's PUT arrives first: the service sees version 3 = 3, changes the title, flushes
+  `… WHERE version = 3` → 1 row → **200, ETag "4"**.
+- Bob's PUT: the event is now version 4, `If-Match "3"` ≠ 4 → **412 CONFLICT_VERSION**; he must
+  reload (gets "4" and Alice's title) and redo his edit. A missing If-Match would be 428.
+Guard 1: the **If-Match compare** in the service (clear 412 for a stale form).
+Guard 2: **`@Version`** in the UPDATE (`WHERE version = 3`): if both requests pass guard 1 at the
+same millisecond, only one UPDATE matches a row; the other gets 0 rows →
+`ObjectOptimisticLockingFailureException` → our handler → 412. Without guards, Bob's write would
+silently overwrite Alice's: a lost update.
+
+**3. Batching.**
+With IDENTITY the database makes the id during the INSERT. `persist()` must put the entity in the
+persistence context, which is keyed by id, so Hibernate has to run the INSERT immediately to learn
+it; nothing is ever queued, so there is nothing to batch. We make UUIDs in Java (`UUID.randomUUID()`
+in the factory), so the id exists before any SQL, and we turned on `batch_size: 50`,
+`order_inserts`, `reWriteBatchedInserts`, and call `persist()` (not `save()`, which would SELECT
+each row first).
+Drill, 10,000 seats: **10,763 ms, 10,000 statements** without batching; **1,537 ms, 1 prepared
+statement (~200 round trips)** with it. **7x, not 50x**, because batching removes the round trips
+(the waiting), not the per-row work: Java objects and dirty checking at flush, binding values, and
+in Postgres the row, two index updates (PK and UNIQUE) and the WAL for every seat (Amdahl's law).
+
+**4. Across modules.**
+Seats are what booking locks and sells many times a second (P1-T7), so SPEC 5.1 gives them to the
+booking module, which must own its tables. Modules link by id only, with no cross-module FK
+(SPEC 0.6), so they can be split into services with their own databases later (Phase 3).
+The guarantee comes from **one transaction**: `ShowService.schedule` is `@Transactional`; it saves
+the show and prices, then calls booking's public `SeatInventory`, whose method is
+`Propagation.MANDATORY`, so it joins that same transaction (and refuses to run without one). Any
+exception rolls back everything. Proven from both sides: `SeatInventoryIntegrationTest` (caller
+fails after seats → 0 seats; no transaction → `IllegalTransactionStateException`) and
+`ShowCreationRollbackIntegrationTest` (seats fail → no show, no prices).
+
+**5. Ownership.**
+Bob gets **404 NOT_FOUND**, the same body as for an event id that does not exist. A 403 would
+confirm "this event exists, you just can't touch it", which leaks information and helps an attacker
+enumerate ids (IDOR, ADR-008). Order of decisions: `@PreAuthorize("hasAnyRole('ORGANIZER',
+'ADMIN')")` on `ShowController` passes (he is an organizer; a plain USER would get 403 there,
+because the role check reveals nothing about the event); Bean Validation of the body passes; then
+`ShowService.schedule` does `events.findById(id).filter(e -> caller.admin() ||
+e.isOwnedBy(caller.userId())).orElseThrow(EventNotFoundException::new)`: the filter empties the
+Optional, so he gets the same exception as for a missing id. Bob's id comes from his signed JWT
+`sub` (`Callers.of`), never from the body. Nothing is written.
+
+**6. Modelling.**
+Sections are a true part of the venue: few per venue, created and changed only with the venue,
+meaningless alone. So they are one aggregate: `@OneToMany(mappedBy, cascade ALL, orphanRemoval)`,
+helper methods set both sides, and loading the venue with its sections is cheap.
+Shows are not part of the event in that sense: an event can have hundreds of shows (a tour), each
+changes on its own (times, status, later its own version), and they are created one at a time.
+A `List<Show>` in `Event` would load every show to add one and make one huge aggregate that every
+edit locks. So `Show` is its own aggregate and refers to the event **by id** (`eventId`, with a real
+FK in the database because both tables are in catalog). Rule of thumb: own children through a
+collection only when they are few, have no life of their own, and always change with the parent;
+otherwise reference by id.

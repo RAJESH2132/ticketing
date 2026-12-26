@@ -442,7 +442,15 @@ Status:
         prepared; B on (50, order_inserts, reWrite) 1,537 ms / 1 statement prepared → 7x.
         Explained in notes Q28.5 (round trips vs per-row work; my "~200 prepared" guess was wrong:
         one statement is prepared once and reused for every batch).
-  - [ ] Cards `batch-inserts` and `jpa-entity-lifecycle` sections 2-7; quiz; README; PR.
+  - [x] Commits: 4c 643d225, drill 4110203 (Claude, at the learner's request).
+  - [x] Cards drafted by Claude 2026-12-26 (learner chose "draft, I review"): `batch-inserts`
+        sections 2-7 and `jpa-entity-lifecycle` sections 2-7 (section 1 corrected: cascade ALL,
+        EventService.update, show prices as value objects). Learner: "cards OK" (2026-12-26).
+  - [x] Quiz (6 questions, 2026-12-26): learner asked Claude to answer; model answers in notes
+        Q29.1; all 6 added to docs/review-queue.md to re-answer from memory.
+  - [x] README (Claude, 2026-12-26): status line, P1-T4 feature row, Catalog API table,
+        Measured results (drill + 5,000-seat test, with hardware), diagram link, what's next.
+  - [ ] Commit docs; push branch; PR phase1/catalog-write → main (check gh account first).
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock
