@@ -493,4 +493,8 @@ Status:
       controller (ETag/304, optional caller). Full code given 2026-12-26; notes Q3 (short) and Q4 (line by line,
       learner did not know most parts). Learner run 2026-12-26: EventRead 14, Event 27,
       RoleMatrix 52, Flyway 1 → 94/94 green.
-- [ ] 5a full verify + commit (learner).
+- [x] 5a full verify (learner): 323 run, 1 flaky failure (5,000-seat show 1,049 ms > 1 s, load,
+      not 5a). 5a committed by learner: b821c97.
+- [x] ADR-014 (learner: "assert batching, not time"): ShowIntegrationTest now asserts < 50
+      prepared statements instead of < 1 s; proven red with batch_size=0, green normally (24/24).
+      README + batch-inserts card updated. Notes Q5. Commit pending.

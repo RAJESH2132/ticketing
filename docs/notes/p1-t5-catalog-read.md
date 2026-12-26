@@ -400,3 +400,30 @@ Note: the server still loads the event from the database to know its version; 30
 3. An anonymous user asks for a DRAFT. Walk through `filter(...)`: which part decides, and why can't
    it throw a NullPointerException?
 4. What is the difference between `If-None-Match` (here) and `If-Match` (4b)?
+
+## Q5. The full verify failed on a timing test: flaky tests and ADR-014 (2026-12-26)
+
+**What happened:** learner's full `./mvnw verify` after 5a: 323 run, 1 failure,
+`ShowIntegrationTest` "5,000-seat show took 1049 ms" (limit 1,000). Not caused by 5a (V10 only
+touches `events`); it passed in earlier runs and in PR #8's CI.
+
+**Why:** a wall-clock assertion measures the **machine**, not the code. During a full suite the
+laptop runs several Spring contexts, Docker and the IDE at once. Such a test is **flaky**: it
+passes or fails without any code change. Flaky tests are dangerous because people learn to ignore
+red builds.
+
+**Decision (learner: "assert batching, not time") → ADR-014:**
+- The build asserts the **cause** of the speed: the HTTP request prepares **< 50** JDBC statements
+  (Hibernate `Statistics`), and the exact seat counts. Batched: the seat INSERT is prepared once
+  and reused; unbatched: > 5,000.
+- The **time** stays in the drill (`SeatBatchingDrillTest`, `-Ddrill=true`) and in the card/README,
+  with the hardware.
+- Proven both ways (Claude): `-Dspring.jpa.properties.hibernate.jdbc.batch_size=0` → the test fails
+  on the count; normal settings → `ShowIntegrationTest` 24/24.
+
+**Rule to remember (also for 5b):** in CI, assert things that are **deterministic** (query
+counts, statement counts, row counts); measure **time** separately and record it with the machine.
+
+**Interview line:** "We had a test asserting a 5,000-row insert under a second; it flaked under
+load. I changed it to assert the mechanism, the number of prepared statements, which fails
+deterministically if batching is lost, and kept timing in a separate benchmark."
