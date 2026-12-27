@@ -497,4 +497,16 @@ Status:
       not 5a). 5a committed by learner: b821c97.
 - [x] ADR-014 (learner: "assert batching, not time"): ShowIntegrationTest now asserts < 50
       prepared statements instead of < 1 s; proven red with batch_size=0, green normally (24/24).
-      README + batch-inserts card updated. Notes Q5. Commit pending.
+      README + batch-inserts card updated. Notes Q5. Committed by learner.
+- [x] 5b step 1 N+1 drill (learner, 2026-12-26): prediction naive 6/21/51, fetch join 1: exact.
+      Run 1: naive 6/21/51, fetch join 1/1/1, LazyInitializationException (no session).
+      Run 2 default_batch_fetch_size=50: naive 2/2/2. Notes Q6.
+- [x] 5b step 2 decisions (learner: "go with recommendations"): ADR-015. Notes Q7.
+- [x] 5b tests first (Claude, 2026-12-26): EventListIntegrationTest 26, matrix +4 (LIST_EVENTS).
+      Compile OK (HTTP + SQL only).
+- [x] 5b build: full code given in chat (2026-12-26). Claude verified it first: list 26/26, detail 14/14,
+      matrix 56/56, full verify 355 run 0 failures, Checkstyle 0; then removed it. Learner types it.
+      Notes Q8 (line by line).
+      Learner typed it (2026-12-27): 11 files identical to the verified version; targeted run
+      96/96 (list 26, detail 14, matrix 56), Checkstyle 0. Full clean verify (learner):
+      355 run, 0 failures, 0 errors, 3 skipped (drills), Checkstyle 0, BUILD SUCCESS.

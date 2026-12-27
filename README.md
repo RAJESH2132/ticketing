@@ -88,7 +88,7 @@ Testcontainers). Single runs, so treat them as rough.
 | --- | --- |
 | Create 10,000 seats in one transaction, one INSERT per row (Hibernate defaults) | 10,763 ms, 10,000 statements |
 | Same with JDBC batching (`batch_size` 50, `order_inserts`, `reWriteBatchedInserts`) | 1,537 ms, 1 prepared statement (~200 round trips) |
-| Create a 5,000-seat show over HTTP (asserted in `ShowIntegrationTest`) | under 1 second |
+| Create a 5,000-seat show over HTTP | about 1 second on a busy laptop; every build asserts the cause instead (under 50 JDBC statements prepared, [ADR-014](docs/adr/ADR-014-assert-batching-not-wall-clock-time.md)) |
 
 Why 7x and not 50x: batching removes network round trips, not the per-row work in Hibernate and
 PostgreSQL. Details and the drill command: [batch-inserts card](docs/playbook/batch-inserts.md).

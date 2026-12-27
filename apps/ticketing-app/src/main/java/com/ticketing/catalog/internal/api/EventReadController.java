@@ -1,7 +1,11 @@
 package com.ticketing.catalog.internal.api;
 
+import com.ticketing.catalog.internal.application.EventListPage;
+import com.ticketing.catalog.internal.application.EventListParams;
 import com.ticketing.catalog.internal.application.EventQueryService;
 import com.ticketing.catalog.internal.application.EventView;
+import com.ticketing.catalog.internal.domain.EventCategory;
+import java.time.Instant;
 import java.util.UUID;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -9,6 +13,7 @@ import org.springframework.security.core.Authentication;
 import org.springframework.web.bind.annotation.GetMapping;
 import org.springframework.web.bind.annotation.PathVariable;
 import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RequestParam;
 import org.springframework.web.bind.annotation.RestController;
 import org.springframework.web.context.request.WebRequest;
 
@@ -38,5 +43,24 @@ class EventReadController {
       return ResponseEntity.status(HttpStatus.NOT_MODIFIED).eTag(etag).build();
     }
     return ResponseEntity.ok().eTag(etag).body(view);
+  }
+
+  /**
+   * The public list (ADR-015). Every parameter is optional. A wrong type (limit=abc, category=FOOD,
+   * from=yesterday) becomes 400 in GlobalExceptionHandler; range, sort and cursor are checked in
+   * the service.
+   */
+  @GetMapping
+  EventListPage list(
+      @RequestParam(required = false) String q,
+      @RequestParam(required = false) EventCategory category,
+      @RequestParam(required = false) String city,
+      @RequestParam(required = false) Instant from,
+      @RequestParam(required = false) Instant to,
+      @RequestParam(required = false) String sort,
+      @RequestParam(required = false) String cursor,
+      @RequestParam(required = false) Integer limit) {
+    return eventQueryService.list(
+        new EventListParams(q, category, city, from, to, sort, cursor, limit));
   }
 }

@@ -427,3 +427,383 @@ counts, statement counts, row counts); measure **time** separately and record it
 **Interview line:** "We had a test asserting a 5,000-row insert under a second; it flaked under
 load. I changed it to assert the mechanism, the number of prepared statements, which fails
 deterministically if batching is lost, and kept timing in a separate benchmark."
+
+## Q6. Part 5b, step 1: the N+1 break-it drill (2026-12-26)
+
+**File:** `catalog/internal/infra/VenueNPlusOneDrillTest` (skipped unless `-Ddrill=true`).
+Uses our one real lazy association, `Venue.sections`, with N = 5, 20, 50 venues (2 sections each).
+
+| Way | What the code does | SQL it should cause |
+|---|---|---|
+| naive | `venues.findAllById(ids)`, then `venue.getSections().size()` per venue | 1 + N |
+| fetch join | `select distinct v from Venue v left join fetch v.sections where v.id in :ids` | 1 |
+| batch fetching (2nd run, `default_batch_fetch_size=50`) | same naive code; Hibernate loads sections of up to 50 venues per `IN (…)` | 1 + ⌈N/50⌉ |
+
+Second test: load a venue in a transaction, touch `getSections()` **after** it →
+`LazyInitializationException` (open-in-view is off).
+
+Counting: Hibernate `Statistics.getPrepareStatementCount()` (same as the batching drill).
+
+**Prediction asked first** (learner): naive / fetch join for N = 5, 20, 50; what changes with
+batch fetching.
+
+Learner prediction (2026-12-26, before running): naive **6, 21, 51**; fetch join **1** each.
+Batch-fetching prediction: not given.
+
+### Results
+Run 1 (learner, 2026-12-26, defaults):
+```
+DRILL N+1 default_batch_fetch_size=(none)
+DRILL N=5 naive=6 fetchJoin=1
+DRILL N=20 naive=21 fetchJoin=1
+DRILL N=50 naive=51 fetchJoin=1
+DRILL LazyInitializationException: Cannot lazily initialize collection of role
+  'com.ticketing.catalog.internal.domain.Venue.sections' with key '34494a4c-…' (no session)
+```
+Exactly as predicted: naive = 1 + N, fetch join = 1 for every N.
+
+Run 2 (learner, 2026-12-26, `default_batch_fetch_size=50`; no prediction given):
+```
+DRILL N+1 default_batch_fetch_size=50
+DRILL N=5 naive=2 fetchJoin=1
+DRILL N=20 naive=2 fetchJoin=1
+DRILL N=50 naive=2 fetchJoin=1
+```
+**Same naive code, 2 queries instead of 51.** When the first venue's sections are touched,
+Hibernate sees up to 50 other venues in the persistence context whose sections are not loaded yet
+and loads them all at once: `SELECT … FROM venue_sections WHERE venue_id IN (?, ?, … up to 50)`.
+Formula: 1 + ⌈N / 50⌉ → N = 50 gives 2, N = 51 would give 3, N = 500 gives 11. So it is a
+**safety net** (a forgotten N+1 becomes N/50 + 1), not a fix: it still grows, and still loads whole
+entities.
+
+| Fix | N = 5 | N = 20 | N = 50 | Grows with N? |
+|---|---|---|---|---|
+| none (lazy, naive) | 6 | 21 | 51 | yes, 1 + N |
+| batch fetching 50 | 2 | 2 | 2 | slowly, 1 + ⌈N/50⌉ |
+| fetch join | 1 | 1 | 1 | no |
+| DTO projection (5b build) | 1 | 1 | 1 | no, and only the needed columns |
+
+SPEC 7.8 says "Set `default_batch_fetch_size`": it goes into application.yml in the 5b build as the
+safety net; list endpoints still use one query (fetch join or projection).
+
+**Interview line:** "I reproduced N+1 on purpose: 51 queries for 50 venues with lazy loading.
+Batch fetching cut it to 2 but still grows with the data; a fetch join or a DTO projection makes it
+one query regardless of page size, and a test asserts that count."
+
+## Q7. Part 5b, step 2: GET /events decisions and failing tests (2026-12-26)
+
+**Decisions** (learner: "go with recommendations") → **ADR-015**: list PUBLISHED events with an
+upcoming SCHEDULED/ON_SALE show; item = id, title, category, `nextShow {showId, startsAt, venueName,
+city, timezone}` (soonest matching show); filters `q` (full text), `category`, and `city`/`from`/`to`
+on shows; `sort=date` (default) or `relevance` (only with `q`); opaque base64 cursor tagged with the
+sort; `limit` 1-50 (default 20); ONE native SQL query through Hibernate returning a projection;
+`GET /api/v1/events` permitAll (bad token still 401); `default_batch_fetch_size: 50` as safety net.
+
+**Failing tests: `catalog/EventListIntegrationTest` (26) + matrix LIST_EVENTS (+4)**
+| Group | Tests | Proves |
+|---|---|---|
+| what is listed | 4 | soonest show first, all item fields, `nextCursor` null on the last page; drafts, cancelled events, past-only, cancelled-show-only and show-less events never listed; an event with 3 shows appears once with its soonest upcoming show; empty page |
+| filters | 5 | `city` picks the show in that city as `nextShow`; `from`/`to` range; `category`; `q` alone and with `category`; `sort=relevance` puts title matches (weight A) above description matches (B) |
+| pagination | 3 | walking `nextCursor` gives every event once, in order (pages 2+2+1); **an event inserted at the top between pages does not shift page 2** (keyset); default limit 20 + cursor |
+| bad input → 400 | 10 | `limit` 0, 51, -1, abc; broken cursors (not base64, "hello", "{}"); a date cursor used with relevance; unknown `sort`; `relevance` without `q` |
+| security | 1 | bad token → 401 on the public list |
+| acceptance | 3 | **exactly 1 SQL statement** per page for limit 5, 20, 50 (51 events with 2 shows each) |
+
+**How the test data is made:** straight SQL inserts (fast; can create past shows, which the API
+refuses). Each test creates its **own random city** and always filters by it, so the shared test
+database's other events never appear: isolation without cleaning tables.
+
+## Q8. Part 5b build: GET /events explained file by file, line by line (2026-12-26)
+
+Learner asked for "full code". Claude first ran the code against the tests (26/26 list, 14/14
+detail, 56/56 matrix; full verify 355 tests, 0 failures, Checkstyle 0), then removed it so the
+learner types it. Reference copy: scratchpad `p1t5-5b-solution` (temporary).
+
+### 8.1 The big picture: who calls whom
+
+```
+GET /api/v1/events?city=Pune&q=jazz&limit=20
+  │
+  ├─ SecurityConfig ......... GET /api/v1/events is permitAll (bad token still → 401)
+  ├─ EventReadController.list  turns ?city=…&limit=… into Java values (wrong type → 400)
+  │     └─ new EventListParams(...)          raw values, null = not given
+  ├─ EventQueryService.list   CHECKS everything, decides defaults, decodes the cursor
+  │     └─ new EventListCriteria(...)        clean values, ready for SQL
+  ├─ EventListRepository.find  builds ONE SQL text, binds values, runs it   ← the only DB trip
+  │     └─ List<EventListRow>                one row per event (flat DTO, no entities)
+  └─ back in the service: keep `limit` rows, make nextCursor from the last one
+        └─ EventListPage {items: [EventListItem…], nextCursor}  → JSON
+```
+
+Analogy: the controller is the **reception desk** (reads the form), the service is the **checker**
+(rejects bad forms, fills blanks with defaults), the repository is the **archive clerk** (one trip
+to the shelves with an exact list).
+
+| File | Layer | Job in one line |
+| --- | --- | --- |
+| `EventSort` | application | the two orders, DATE and RELEVANCE; parses `sort=` |
+| `EventListRequestInvalidException` | application | 400 `VALIDATION_FAILED` for limit, sort, cursor |
+| `EventCursor` | application | turn "where I stopped" into opaque text and back |
+| `EventListParams` | application | the raw query parameters |
+| `EventListItem` (+ `NextShow`) | application | one card of the JSON response |
+| `EventListPage` | application | `{items, nextCursor}` |
+| `EventListCriteria` | infra | the checked search the SQL needs |
+| `EventListRow` | infra | one result row of the SQL |
+| `EventListRepository` | infra | builds and runs the one SQL statement |
+| `EventQueryService.list` | application | the rules: limit, sort, cursor, defaults, next page |
+| `EventReadController.list` | api | `@GetMapping` with 8 optional `@RequestParam`s |
+| `SecurityConfig` | config | add `"/api/v1/events"` to the public GET list |
+| `application.yml` | config | `default_batch_fetch_size: 50` (safety net, SPEC 7.8) |
+
+Why are `EventListCriteria`/`EventListRow` in **infra** and not application? Because application
+already depends on infra (services use repositories). If infra used application types, the two
+packages would depend on each other: a cycle. So infra owns the types its own query needs.
+
+### 8.2 `EventSort`
+
+```java
+public enum EventSort { DATE, RELEVANCE;
+  static EventSort parse(String value) {
+    if (value == null || value.isBlank()) return DATE;            // not given → default
+    return switch (value.toLowerCase(Locale.ROOT)) {              // "Date", "DATE" also OK
+      case "date" -> DATE;
+      case "relevance" -> RELEVANCE;
+      default -> throw new EventListRequestInvalidException(...); // sort=price → 400
+    };
+  }
+}
+```
+
+- `Locale.ROOT`: lower-casing without the computer's language rules (in Turkish, "I" lower-cases
+  to a dotless ı, and "PRICE".toLowerCase() would break). Always use ROOT for codes.
+- Why not `@RequestParam EventSort sort` and let Spring convert? Spring would need "DATE" in
+  capitals, and the error text would be generic. Parsing ourselves gives lower-case values in the
+  URL (`sort=date`, as SPEC 6 writes it) and a clear message.
+
+### 8.3 `EventListRequestInvalidException`
+
+Same pattern as `ShowRequestInvalidException`: extends `ApiException` with 400 and
+`VALIDATION_FAILED`. `GlobalExceptionHandler.handleApiException` turns it into the standard error
+JSON. No new handler code needed: that's the payoff of the one-exception-base design.
+
+### 8.4 `EventCursor`: the most interview-relevant small file
+
+```java
+record EventCursor(EventSort sort, Instant startsAt, Float rank, UUID id)
+```
+
+What a cursor must remember: **the sort key of the last item sent, plus its id.**
+- sort DATE → the last item's `startsAt` + `id`
+- sort RELEVANCE → the last item's `rank` + `id`
+- `Float` (capital F, an object) so it can be `null` when the sort is DATE.
+
+`afterDate(...)` / `afterRank(...)`: two small "named constructors", so callers can't mix up
+which field to fill.
+
+**encode()**, line by line:
+1. `key` = the instant as text (`2027-01-02T10:00:00Z`) or the rank as text (`0.0607927`).
+2. `text` = `"DATE|2027-01-02T10:00:00Z|3f2a…"`: three parts joined by `|`.
+3. Base64**url** without padding → `REFURXwyMDI3LTAx…`. "url" variant uses `-` and `_` instead
+   of `+` and `/`, so the cursor can sit in a URL safely. No `=` padding: shorter, nothing to escape.
+
+Why base64 if it's not secret? It's **opaque**: a signal to clients "don't parse me, just send me
+back". We can change what's inside later without breaking anyone. (It is not security: anyone can
+decode it. That's fine because we validate everything we decode.)
+
+**decode(cursor, expectedSort)**, line by line:
+1. Base64url-decode. Not base64 (`not-base64!!`) → `IllegalArgumentException`.
+2. Split on `|` (the `\\|` is because `split` takes a regex, where `|` means "or"; `-1` keeps empty
+   parts so `"DATE||"` is seen as 3 parts with empty values and fails later, not silently).
+3. Not exactly 3 parts → `"hello"` (`aGVsbG8=`) and `"{}"` (`e30=`) fail here.
+4. `EventSort.valueOf(parts[0])` → unknown name throws `IllegalArgumentException`.
+5. Sort mismatch → a DATE cursor sent with `sort=relevance` fails (test "made for another sort").
+   Without this check the SQL would get a null rank and either crash (500) or give nonsense.
+6. `UUID.fromString` → bad id throws `IllegalArgumentException`.
+7. `Instant.parse` → bad date throws `DateTimeParseException` (a `DateTimeException`);
+   `Float.parseFloat` → bad number throws `NumberFormatException` (an `IllegalArgumentException`).
+8. The `catch` turns **all** of these into our 400. Rule: **client input must never cause a 500**.
+
+### 8.5 `EventListParams`, `EventListItem`, `EventListPage`
+
+- `EventListParams`: 8 fields, all may be null. `Integer limit` (not `int`) so "not given" is
+  null, not 0. `EventCategory category` is already an enum: Spring converts `category=COMEDY`;
+  `category=FOOD` → `MethodArgumentTypeMismatchException` → 400 by the existing handler.
+- `EventListItem(id, title, category, nextShow)` with nested record `NextShow(showId, startsAt,
+  venueName, city, timezone)`. Nested so the JSON is `"nextShow": {…}`.
+  `from(EventListRow row)` copies the flat row into the nested shape.
+- `EventListPage(items, nextCursor)`: Jackson writes `"nextCursor": null` on the last page.
+
+### 8.6 `EventListCriteria` and `EventListRow` (infra)
+
+- Criteria = the **checked** version of the params: blank strings already null, `from` already
+  defaulted, cursor already decoded into `afterStartsAt` / `afterRank` / `afterId`,
+  `fetchSize = limit + 1`.
+- Row = exactly the 9 columns the SQL selects. `float relevance` is primitive here: the SQL always
+  returns a number (`0` when there is no `q`).
+
+### 8.7 `EventListRepository`: the SQL, built piece by piece
+
+The finished SQL for `?city=Pune&q=jazz&cursor=…` (sort date) looks like this:
+
+```sql
+SELECT e.id AS event_id, e.title, e.category,
+       ns.show_id, ns.starts_at, ns.venue_name, ns.city, ns.timezone,
+       ts_rank(e.search_vector, websearch_to_tsquery('english', :q)) AS relevance
+FROM events e
+CROSS JOIN LATERAL (                                   -- (1) per event: its next matching show
+    SELECT s.id AS show_id, s.starts_at, v.name AS venue_name, v.city, v.timezone
+    FROM shows s JOIN venues v ON v.id = s.venue_id
+    WHERE s.event_id = e.id                            -- (2) "e" from OUTSIDE: that's LATERAL
+      AND s.status IN ('SCHEDULED', 'ON_SALE')
+      AND s.starts_at >= :from                         -- always (default now)
+      AND v.city = :city                               -- only if city given
+    ORDER BY s.starts_at, s.id LIMIT 1                 -- (3) the soonest one only
+) ns
+WHERE e.status = 'PUBLISHED'
+  AND e.search_vector @@ websearch_to_tsquery('english', :q)   -- only if q given
+  AND (ns.starts_at, e.id) > (:afterStartsAt, :afterId)        -- only if cursor given
+ORDER BY ns.starts_at, e.id
+LIMIT :fetchSize                                       -- limit + 1
+```
+
+**(1)+(2) LATERAL** in plain words: a normal subquery in FROM runs once and can't see other tables
+of the query. `LATERAL` lets the subquery **see the current outer row** (`e.id`), so Postgres runs
+it once per event: "for this event, find its soonest matching show". Think of a `for` loop:
+`for each event e: ns = first matching show of e`.
+
+**CROSS JOIN** (not LEFT JOIN): if the subquery finds **no** show (only past, only cancelled, wrong
+city, out of range), the event gets **no row at all**, so it drops out of the list. That single
+word implements ADR-015 rule 1 ("listed only with an upcoming show") and the city/from/to filters.
+
+**(3) LIMIT 1 inside**: one row per event, so an event with 3 shows appears once (test
+"several shows"), and that row *is* the `nextShow`. `s.id` in ORDER BY breaks ties if two shows
+start at the same second, so the result never flips between runs.
+
+**Row comparison `(ns.starts_at, e.id) > (:afterStartsAt, :afterId)`**: compares like a dictionary:
+first by `starts_at`; only if equal, by `id`. Means "strictly after the last item I sent". This is
+**keyset pagination**: the next page is found by *value*, not by "skip N rows". An event inserted
+at the top doesn't shift anything (test "inserted between pages").
+
+**Relevance version**: `ORDER BY relevance DESC, e.id`; keyset becomes
+`rank < :afterRank OR (rank = :afterRank AND e.id > :afterId)`: written out because the two
+directions differ (rank goes **down**, id goes **up**), and the tuple `>` only works when all
+parts go the same way. `RANK` is written twice in SQL because a WHERE can't use the SELECT alias
+`relevance` (WHERE runs before SELECT); ORDER BY can (it runs after).
+
+**`CAST(0 AS real)`** when there is no `q`: the column `relevance` must still exist with the same
+type (`real` = what `ts_rank` returns), so the row mapping is the same in every case.
+
+**Dynamic SQL without SQL injection.** The rule the code follows:
+- appended to the SQL text: only **fixed strings written in this file** (`" AND v.city = :city"`);
+- user values go **only** into `params` → `query.setParameter(name, value)`; the driver sends
+  them separately from the SQL text, so `city = "x' OR '1'='1"` is just a strange city name.
+- `params` is a `LinkedHashMap` (keeps insertion order; handy when debugging).
+- Why not one fixed SQL with `(:to IS NULL OR s.starts_at < :to)`? It works, but Postgres must
+  guess the type of a null parameter (often an error with `timestamptz`), and the planner plans
+  for the worst case. Appending only the needed pieces keeps the SQL simple and index-friendly.
+
+**Running it:**
+- `entityManager.createNativeQuery(sql, Tuple.class)`: a **native** query (real Postgres SQL;
+  JPQL has no `LATERAL`, `@@`, `ts_rank`). `Tuple` = rows whose columns we read **by name**.
+- `.unwrap(NativeQuery.class)`: step from the standard JPA interface to Hibernate's own, because
+  `addScalar` is Hibernate-only.
+- `addScalar("starts_at", StandardBasicTypes.INSTANT)`: "this column, read it as this Java type".
+  Without it, Hibernate guesses (a `timestamptz` might arrive as `OffsetDateTime` or `Timestamp`).
+- `params.forEach(query::setParameter)`: binds every `:name`.
+- `getResultList()` → **one** SQL statement → `toRow` copies each Tuple into an `EventListRow`.
+- `@SuppressWarnings("unchecked")`: `unwrap` returns a raw `NativeQuery`; we know it is
+  `NativeQuery<Tuple>`, the compiler can't. (First version used `row[3]`; Checkstyle rejected
+  `3`…`8` as magic numbers; reading by name fixed it and reads better.)
+
+**Why through Hibernate and not JdbcTemplate?** Both run the same SQL. But Hibernate's
+`Statistics` (used by the "exactly 1 statement" test) only counts what goes through Hibernate
+(ADR-015 alternatives).
+
+**Why is it ONE query whatever the limit?** No entities are loaded, so there is nothing lazy to
+load later: the event, its next show and the venue all come back in the same row (DTO projection).
+Compare the N+1 drill (Q6): entities + lazy `getSections()` gave 1 + N.
+
+### 8.8 `EventQueryService.list`, line by line
+
+```java
+int limit = checkedLimit(params.limit());          // null → 20; <1 or >50 → 400
+String q = blankToNull(params.q());                // "  " counts as "not given"
+EventSort sort = EventSort.parse(params.sort());   // unknown → 400
+if (sort == RELEVANCE && q == null) throw 400;     // nothing to rank by
+EventCursor after = cursor == null ? null : EventCursor.decode(cursor, sort); // bad → 400
+Instant from = (from == null || from.isBefore(now)) ? now : from;  // never list past shows
+```
+
+Order matters: **all checks first, then the database**. A bad request never costs a query.
+
+`from` clamp: ADR-015 lists only events with an **upcoming** show. A client sending
+`from=2020-01-01` would otherwise see past shows; clamping to `now` keeps the rule in one place.
+
+```java
+List<EventListRow> rows = eventLists.find(new EventListCriteria(..., limit + 1));
+boolean hasMore = rows.size() > limit;                       // got the extra row?
+List<EventListRow> page = hasMore ? rows.subList(0, limit) : rows;  // drop the extra row
+String nextCursor = hasMore ? cursorAfter(page.getLast(), sort).encode() : null;
+```
+
+**The limit + 1 trick:** ask for 21 when the client wants 20. Got 21 → there is a next page (and
+we don't show the 21st). Got ≤ 20 → last page, `nextCursor = null`. The alternative, a second
+`COUNT(*)` query, costs a full scan and breaks "1 statement per page".
+
+The cursor is built from the **last row shown** (`page.getLast()`, Java 21), never the extra row:
+the next page must start right after what the client actually saw.
+
+`@Transactional(readOnly = true)`: tells Spring/Hibernate "no writes": no dirty checking,
+the connection is marked read-only. It does not add a query (the count test proves it).
+
+### 8.9 `EventReadController.list`
+
+```java
+@GetMapping                                    // GET /api/v1/events (class has the prefix)
+EventListPage list(@RequestParam(required = false) String q, ..., Integer limit)
+```
+
+- `@RequestParam(required = false)`: `?q=` missing → `null` instead of 400.
+- The name comes from the Java parameter name (the build compiles with `-parameters`).
+- Type conversion is Spring's: `limit=abc`, `category=FOOD`, `from=yesterday` →
+  `MethodArgumentTypeMismatchException` → 400 `VALIDATION_FAILED` (existing handler).
+  `from=2027-01-05T10:00:00Z` → `Instant` (Spring knows ISO instants).
+- No `Authentication` parameter: drafts are never listed, so who calls doesn't matter.
+- Returns the record directly; Spring makes it JSON with status 200.
+
+### 8.10 `SecurityConfig` and `application.yml`
+
+- `.requestMatchers(HttpMethod.GET, "/api/v1/venues", "/api/v1/events")`: the existing
+  `"/api/v1/events/*"` rule matches `/events/{id}` only (one segment after it), **not** `/events`
+  itself. Without the new entry, anonymous `GET /events` → 401 (matrix row would fail).
+- `default_batch_fetch_size: 50`: not used by this query (no entities). It is the **safety net**
+  from the drill (Q6 run 2): any future lazy collection load becomes 1 + ⌈N/50⌉ queries instead
+  of 1 + N.
+
+### 8.11 Verified results (Claude, before removing the code)
+
+| Run | Result |
+| --- | --- |
+| EventListIntegrationTest | 26/26 |
+| EventReadIntegrationTest | 14/14 (detail still fine) |
+| RoleMatrixIntegrationTest | 56/56 (LIST_EVENTS 200 × 4) |
+| Full `./mvnw verify` | 355 run, 0 failures, 3 skipped (drills), Checkstyle 0 |
+
+### 8.12 Check questions (answer in your own words)
+
+1. Why `CROSS JOIN LATERAL` and not `LEFT JOIN LATERAL`? What would change in the list?
+2. Why do we fetch `limit + 1` rows instead of running `COUNT(*)`?
+3. A client sends a DATE cursor with `sort=relevance`. What happens, and why must we check it?
+4. Show how `city = "x' OR '1'='1"` is harmless in this code.
+5. Why does the relevance keyset use `<`/`=` written out instead of `(rank, id) < (…)`?
+
+### 8.13 Interview lines
+
+- "The public list is one native SQL statement: a `LATERAL` subquery picks each event's next
+  matching show, so filtering on shows and building the item happen in the same query. It's a DTO
+  projection, so there's no N+1, and a test asserts exactly one statement for 5, 20 and 50 rows."
+- "Pagination is keyset: an opaque base64 cursor holds the last sort key and id; the next page is
+  `WHERE (starts_at, id) > (…)`. Fetching limit + 1 tells us if there is another page, without a
+  count query. Inserts between pages don't cause duplicates or gaps."
+- "The SQL is built dynamically, but only from constant fragments; every user value is a bound
+  parameter, so it's injection-safe. Every malformed cursor or parameter is a 400, never a 500."
