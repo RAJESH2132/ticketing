@@ -1,12 +1,19 @@
 package com.ticketing.catalog.internal.application;
 
+import com.ticketing.catalog.internal.domain.Event;
 import com.ticketing.catalog.internal.infra.EventListCriteria;
 import com.ticketing.catalog.internal.infra.EventListRepository;
 import com.ticketing.catalog.internal.infra.EventListRow;
 import com.ticketing.catalog.internal.infra.EventRepository;
+import com.ticketing.catalog.internal.infra.EventShowRow;
+import com.ticketing.catalog.internal.infra.ShowPriceRow;
+import com.ticketing.catalog.internal.infra.ShowRepository;
 import java.time.Instant;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
+import java.util.stream.Collectors;
+import org.springframework.data.domain.Limit;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -18,10 +25,13 @@ public class EventQueryService {
 
   private final EventRepository events;
   private final EventListRepository eventLists;
+  private final ShowRepository showRepository;
 
-  EventQueryService(EventRepository events, EventListRepository eventLists) {
+  EventQueryService(
+      EventRepository events, EventListRepository eventLists, ShowRepository showRepository) {
     this.events = events;
     this.eventLists = eventLists;
+    this.showRepository = showRepository;
   }
 
   /**
@@ -30,13 +40,39 @@ public class EventQueryService {
    */
   @Transactional(readOnly = true)
   public EventView get(UUID id, Caller caller) {
-    return events
-        .findById(id)
-        .filter(event ->
-            event.isPubliclyVisible()
-                || (caller != null && (caller.admin() || event.isOwnedBy(caller.userId()))))
-        .map(EventView::from)
-        .orElseThrow(EventNotFoundException::new);
+    return EventView.from(visibleEvent(id, caller));
+  }
+
+  /**
+   * Upcoming shows of one event, every status, soonest first (ADR-016). Same visibility as get(): a
+   * DRAFT the caller may not see is 404. Three statements whatever the limit: the event, the shows
+   * with their venues, the prices of the whole page.
+   */
+  @Transactional(readOnly = true)
+  public EventShowPage listShows(UUID eventId, Caller caller, String cursor, Integer limit) {
+    int checkedLimit = checkedLimit(limit);
+    ShowCursor after = cursor == null ? null : ShowCursor.decode(cursor);
+    visibleEvent(eventId, caller); // statement 1, or 404
+
+    Instant now = Instant.now();
+    Limit fetch = Limit.of(checkedLimit + 1); // one extra row = "there is a next page"
+    List<EventShowRow> rows = // statement 2
+        after == null
+            ? showRepository.findUpcoming(eventId, now, fetch)
+            : showRepository.findUpcomingAfter(eventId, now, after.startsAt(), after.id(), fetch);
+
+    boolean hasMore = rows.size() > checkedLimit;
+    List<EventShowRow> page = hasMore ? rows.subList(0, checkedLimit) : rows;
+    Map<UUID, List<EventShowItem.Price>> prices = pricesOf(page); // statement 3
+    String nextCursor =
+        hasMore
+            ? new ShowCursor(page.getLast().startsAt(), page.getLast().showId()).encode()
+            : null;
+    return new EventShowPage(
+        page.stream()
+            .map(row -> EventShowItem.from(row, prices.getOrDefault(row.showId(), List.of())))
+            .toList(),
+        nextCursor);
   }
 
   /** The public list: one page, one SQL statement (ADR-015). */
@@ -70,6 +106,31 @@ public class EventQueryService {
     List<EventListRow> page = hasMore ? rows.subList(0, limit) : rows;
     String nextCursor = hasMore ? cursorAfter(page.getLast(), sort).encode() : null;
     return new EventListPage(page.stream().map(EventListItem::from).toList(), nextCursor);
+  }
+
+  /** The event if this caller may see it (ADR-013), else 404 exactly like an unknown id. */
+  private Event visibleEvent(UUID id, Caller caller) {
+    return events
+        .findById(id)
+        .filter(event ->
+            event.isPubliclyVisible()
+                || (caller != null && (caller.admin() || event.isOwnedBy(caller.userId()))))
+        .orElseThrow(EventNotFoundException::new);
+  }
+
+  /**
+   * Prices of every show on the page in ONE query, grouped by show; order kept (cheapest first).
+   */
+  private Map<UUID, List<EventShowItem.Price>> pricesOf(List<EventShowRow> page) {
+    if (page.isEmpty()) {
+      return Map.of(); // nothing to price: skip the query
+    }
+    List<UUID> showIds = page.stream().map(EventShowRow::showId).toList();
+    return showRepository.findPrices(showIds).stream()
+        .collect(
+            Collectors.groupingBy(
+                ShowPriceRow::showId,
+                Collectors.mapping(EventShowItem.Price::from, Collectors.toList())));
   }
 
   private static int checkedLimit(Integer limit) {

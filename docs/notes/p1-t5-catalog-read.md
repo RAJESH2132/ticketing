@@ -807,3 +807,435 @@ EventListPage list(@RequestParam(required = false) String q, ..., Integer limit)
   count query. Inserts between pages don't cause duplicates or gaps."
 - "The SQL is built dynamically, but only from constant fragments; every user value is a bound
   parameter, so it's injection-safe. Every malformed cursor or parameter is a 400, never a 500."
+
+## Q9. Part 5c start: EXPLAIN, indexes, the shows list, the seed (2026-12-27)
+
+5b committed by the learner (`8fb7e3b`). 5c scope (SPEC P1-T5 + ADR-012):
+`GET /events/{id}/shows`; a seed of about 2,000 events and 5,000 shows; `EXPLAIN` before and
+after each index.
+
+### 9.1 Explain: what EXPLAIN shows and why indexes need evidence
+
+- **EXPLAIN** asks Postgres "how would you run this query?" and prints the **plan**: a tree of
+  steps. `EXPLAIN (ANALYZE, BUFFERS)` really runs the query and adds the actual time, rows and
+  pages read for each step.
+- The steps to recognise:
+  - **Seq Scan**: read every row of the table (like reading a whole book to find one word).
+  - **Index Scan**: jump through the index to the rows (like the index at the back of the book).
+  - **Bitmap Index/Heap Scan**: collect matches from an index first, then read the pages in
+    order; used when many rows match, and for GIN indexes (full-text).
+  - **Index Only Scan**: the index alone has every needed column; the table isn't touched.
+- The **planner** chooses using statistics (row counts, value spread). On a tiny table it often
+  prefers a Seq Scan even when an index exists, because reading 3 pages straight is cheaper than
+  jumping. So "the index is not used" is not always a bug: that is why we test on seeded volume.
+- Every index **costs writes**: each INSERT/UPDATE must also update every index on the table, and
+  indexes take disk and memory. So an index must earn its place with a before/after plan.
+- Production failure it prevents: a search page fine in development (100 rows) times out in
+  production (millions of rows) because a filter column has no index: a Seq Scan on every request
+  takes the database CPU to 100% and every other endpoint slows down with it.
+- Trick for "before": Postgres DDL is transactional:
+  `BEGIN; DROP INDEX ix; EXPLAIN ANALYZE …; ROLLBACK;` shows the plan without the index, and the
+  ROLLBACK puts the index back. Nothing is really dropped.
+
+### 9.2 Check questions
+
+1. You add an index and EXPLAIN still shows a Seq Scan on a 2,000-row table. Is the index broken?
+   What would you check?
+2. Why not simply index every column that appears in a WHERE?
+
+### 9.3 Check answers (learner asked Claude to answer, 2026-12-27)
+
+**1. Index added, EXPLAIN still shows Seq Scan on 2,000 rows: is the index broken?**
+Usually not. The planner picks the cheapest plan by its estimate. Check, in this order:
+- **Table size:** 2,000 short rows fit in a few dozen 8 KB pages. Reading them all in one
+  sequential sweep can be cheaper than index jumps. Index wins grow with the table.
+- **Selectivity:** how many rows match. `status = 'PUBLISHED'` matches ~90% of events: an index
+  would point at almost every page anyway, so Seq Scan is the right call. Indexes win when few
+  rows match (`id = ?`, a rare category, a word in a full-text search).
+- **Statistics:** after a bulk load, run `ANALYZE events` (autovacuum does it later). Stale
+  statistics give wrong row estimates and wrong plans. Compare "rows=" estimated vs actual.
+- **Can the index even be used?** Column order of a composite index (`(status, category)` helps
+  `WHERE status = …` but not `WHERE category = …` alone), a function on the column
+  (`lower(city) = …` can't use an index on `city`), a type cast on the column.
+- **Experiment:** `SET enable_seqscan = off;` then EXPLAIN again. If the index appears now with a
+  higher cost, the index works and the planner was simply right to avoid it.
+
+**2. Why not index every column in a WHERE?**
+- **Writes get slower:** every INSERT updates every index; an UPDATE of an indexed column updates
+  the index too (and blocks Postgres's cheap "HOT" update path).
+- **Space and memory:** indexes compete with table data for RAM (shared buffers); a bloated set
+  of indexes pushes hot data out of cache.
+- **Many would never be used:** low-selectivity columns (status, boolean flags), columns never
+  queried alone, or combinations a composite index already covers.
+- **The right way:** index for real queries, with EXPLAIN evidence, and later check
+  `pg_stat_user_indexes.idx_scan` to find indexes that are never used and drop them.
+
+### 9.4 Decisions (learner: "go with recommendations") → ADR-016
+
+Visibility as ADR-013 (DRAFT only owner/admin, else 404); upcoming shows of every status incl.
+CANCELLED, soonest first; keyset cursor (limit 1-50, default 20); item with venue and prices
+(cheapest first); **3 constant SQL statements** (event, shows+venues, prices of the page);
+`QueryCounter` test helper; seed as plain SQL with `generate_series` + `setseed`, no seats;
+EXPLAIN evidence in the indexing-basics card (not CI); `venues(city)` decided from evidence.
+
+### 9.5 Tests first (Claude, 2026-12-27)
+
+| File | What changed |
+| --- | --- |
+| `support/QueryCounter.java` (new) | `count(emf, () -> call)` returns `Counted(result, statements)`; turns Statistics on, clears, runs, reads the count, turns it off in `finally` |
+| `EventListIntegrationTest`, `ShowIntegrationTest` | their inline Statistics code replaced by `QueryCounter` (still 26/26 and 24/24 green) |
+| `EventShowsIntegrationTest` (new, 25 tests) | see below |
+| `RoleMatrixIntegrationTest` | `LIST_SHOWS` row: 404 × 4 (random id) |
+
+`EventShowsIntegrationTest` groups:
+
+| Group | Tests | Proves |
+| --- | --- | --- |
+| what is listed | 4 | soonest first; every field incl. venue and prices **cheapest first**; a show without prices has `[]`; cancelled shows listed with status; past shows never; only this event's shows; empty page |
+| who sees what | 7 | cancelled event: anyone; DRAFT: 404 for anonymous and other organizer, 200 for owner and admin; unknown id 404; `not-a-uuid` 400; bad token 401 |
+| pagination | 3 | 5 shows / limit 2 → 3 pages, no gaps or duplicates; a sooner show inserted between pages doesn't shift page 2; default 20 |
+| bad input | 7 | limit 0, 51, -1, abc; broken cursors → 400 `VALIDATION_FAILED` |
+| acceptance | 3 | **exactly 3 statements** for limit 5, 20, 50 (51 shows with 2 prices each) |
+
+Why the event is made over HTTP here (not SQL as in the list test): ownership must be real (the
+owner/admin/other-organizer tests need the event's `organizer_id` to be alice's user id, which
+only the API sets from her token).
+
+Red run: all 25 fail with **405 Method Not Allowed** (only the POST exists on that path); matrix
+LIST_SHOWS 4 red; EventList 26/26, ShowIntegration 24/24 still green (helper works).
+
+## Q10. Part 5c build: GET /events/{id}/shows explained line by line (2026-12-27)
+
+Learner asked for "full code". Claude ran it first: shows 25/25, detail 14/14, matrix 60/60;
+full verify 384 run, 0 failures, 3 skipped, Checkstyle 0. Then removed it for the learner to
+type. Reference copy: scratchpad `p1t5-5c-solution` (temporary).
+
+### 10.1 The flow, and where the 3 statements happen
+
+```
+GET /api/v1/events/{id}/shows?limit=20&cursor=…
+  ├─ SecurityConfig ............ "/api/v1/events/*/shows" GET is permitAll
+  ├─ EventReadController.shows   @PathVariable UUID id (not a UUID → 400), optional token
+  └─ EventQueryService.listShows
+       ├─ checkedLimit, ShowCursor.decode ........ bad input → 400 (no query yet)
+       ├─ visibleEvent(id, caller) ................ STATEMENT 1: SELECT event; DRAFT → 404
+       ├─ showRepository.findUpcoming[After] ...... STATEMENT 2: shows JOIN venues, limit + 1
+       ├─ pricesOf(page) .......................... STATEMENT 3: prices WHERE show_id IN (…)
+       └─ build items + nextCursor → EventShowPage → JSON
+```
+
+| File | New/changed | Job |
+| --- | --- | --- |
+| `infra/EventShowRow` | new record | one show + its venue, filled by JPQL `new …(…)` |
+| `infra/ShowPriceRow` | new record | one price, tagged with its `showId` |
+| `infra/ShowRepository` | 3 `@Query` methods | first page, next page, prices of a page |
+| `application/ShowCursor` | new record | `startsAt|id` as base64url; bad → 400 |
+| `application/EventShowItem` (+ `Venue`, `Price`) | new record | the JSON shape of one show |
+| `application/EventShowPage` | new record | `{items, nextCursor}` |
+| `application/EventQueryService` | changed | `visibleEvent` extracted; `listShows`; `pricesOf` |
+| `api/EventReadController` | changed | `@GetMapping("/{id}/shows")` |
+| `config/SecurityConfig` | changed | public GET for `/api/v1/events/*/shows` |
+
+### 10.2 Two ways to build a DTO projection (interview point)
+
+| | 5b list (`EventListRepository`) | 5c shows (`ShowRepository`) |
+| --- | --- | --- |
+| Language | **native SQL** (Postgres) | **JPQL** (entity names and fields) |
+| Why | needs `LATERAL`, `@@`, `ts_rank`: Postgres-only | plain join, filter, sort: JPQL is enough |
+| Mapping | `Tuple` + `addScalar` → record by hand | `SELECT new …EventShowRow(…)`: Hibernate calls the constructor |
+| Dynamic filters | built in Java with `StringBuilder` | none: two fixed queries (first page / next page) |
+| Checked at startup | no (a typo fails at runtime) | **yes**: Spring Data parses every `@Query` when the app starts |
+
+Rule of thumb: JPQL constructor projection by default; native SQL when you need database
+features JPQL doesn't have.
+
+### 10.3 `ShowRepository`, line by line
+
+```java
+@Query("""
+    SELECT new com.ticketing.catalog.internal.infra.EventShowRow(
+        s.id, s.startsAt, s.endsAt, s.salesOpenAt, s.status, v.id, v.name, v.city, v.timezone)
+    FROM Show s JOIN Venue v ON v.id = s.venueId
+    WHERE s.eventId = :eventId AND s.startsAt >= :from
+    ORDER BY s.startsAt, s.id
+    """)
+List<EventShowRow> findUpcoming(UUID eventId, Instant from, Limit limit);
+```
+
+- `Show`, `Venue`, `s.startsAt`: JPQL talks in **entity and field names**, not table/column names.
+  Hibernate translates to `shows`, `starts_at`, …
+- `SELECT new <full class name>(…)`: a **constructor expression**. For each row Hibernate calls
+  `new EventShowRow(…)` with the values in this order. The full package name is required (JPQL
+  has no imports). Types must match the record: `s.status` is `ShowStatus` (the entity field is an
+  enum), `v.timezone` is `ZoneId` (the Venue field has a converter).
+- `JOIN Venue v ON v.id = s.venueId`: an **entity join on a field**, because `Show` has no
+  `@ManyToOne Venue` (aggregates point at each other by id, ADR-012). Hibernate 6+ allows joining
+  any entity with `ON`. Result: one SQL `JOIN`, so venue data comes in the same row.
+- `ORDER BY s.startsAt, s.id`: the id breaks ties so the order is total (needed for keyset).
+- `Limit limit` (Spring Data `org.springframework.data.domain.Limit`): becomes SQL `LIMIT`; we
+  pass `limit + 1`.
+- Parameters `:eventId`, `:from`: matched by the Java parameter names (`-parameters` flag).
+  Always bound values: no injection possible.
+
+`findUpcomingAfter` adds the keyset condition written out:
+`s.startsAt > :afterStartsAt OR (s.startsAt = :afterStartsAt AND s.id > :afterId)`.
+Same meaning as the SQL tuple `(starts_at, id) > (…, …)` in 5b; written out because JPQL has no
+portable tuple comparison.
+
+Why **two methods** instead of one with "if cursor is null"? A JPQL query is fixed text. The
+"optional parameter" trick (`:afterId IS NULL OR …`) makes Postgres guess the type of a null
+parameter and plan for both cases. Two clear queries are simpler.
+
+```java
+SELECT new …ShowPriceRow(s.id, p.tier, p.priceMinor, p.currency)
+FROM Show s JOIN s.prices p
+WHERE s.id IN :showIds
+ORDER BY p.priceMinor, p.tier
+```
+
+- `JOIN s.prices p`: joins the `@ElementCollection` (table `show_pricing`). `p` is one
+  `ShowPrice` (the embeddable record), so `p.tier`, `p.priceMinor`, `p.currency` are its fields.
+- `s.id IN :showIds`: one query for the **whole page**. 20 shows → one `IN (…20 ids…)`.
+- `ORDER BY p.priceMinor, p.tier`: cheapest first; tier breaks ties.
+- Each row carries `s.id` so Java can tell which show a price belongs to.
+
+### 10.4 `EventQueryService`, line by line
+
+**`visibleEvent(id, caller)`**: the old body of `get(...)` moved into a private method, minus the
+`.map(EventView::from)`. Now `get` and `listShows` share **one** visibility rule (ADR-013).
+`get` becomes `EventView.from(visibleEvent(id, caller))`. Refactoring rule: when the second user
+of a piece of logic appears, extract it; don't copy it.
+
+**`listShows(eventId, caller, cursor, limit)`**:
+1. `checkedLimit(limit)` and `ShowCursor.decode(cursor)` first: bad input → 400 **before** any
+   query.
+2. `visibleEvent(eventId, caller)`: statement 1. The return value is ignored: we only need "it
+   exists and you may see it", else the exception gives 404. (Order note: an unknown event with a
+   bad limit gives 400, not 404. Input checks first is the usual convention.)
+3. `Limit.of(checkedLimit + 1)` and the first or next-page query: statement 2.
+4. `hasMore` / `subList`: the limit + 1 trick from 5b.
+5. `pricesOf(page)`: statement 3 (skipped when the page is empty, so an empty page costs 2).
+6. `nextCursor` from the last show **shown**.
+7. Each row + its prices → `EventShowItem`. `getOrDefault(showId, List.of())`: a show without
+   prices gets `[]`, never `null`.
+
+**`pricesOf(page)`**:
+```java
+showRepository.findPrices(showIds).stream()
+    .collect(Collectors.groupingBy(
+        ShowPriceRow::showId,                                          // key: which show
+        Collectors.mapping(EventShowItem.Price::from, Collectors.toList())));  // value: its prices
+```
+`groupingBy` turns a flat list `[(show1, STANDARD), (show2, VIP), (show1, VIP)]` into a map
+`{show1: [STANDARD, VIP], show2: [VIP]}`. Lists keep the encounter order, so the SQL's
+"cheapest first" survives. This is **batch fetching by hand**: the same idea as
+`default_batch_fetch_size`, but explicit and visible.
+
+Why not lazy-load `show.getPrices()` per show? That is exactly 1 + N (the drill). Why not JOIN
+prices into statement 2? One show with 3 prices would come back as 3 rows; `LIMIT 21` would then
+count price rows, not shows, and break pagination. Two separate statements keep the page size
+correct.
+
+### 10.5 `ShowCursor`, `EventShowItem`, `EventShowPage`
+
+- `ShowCursor(startsAt, id)`: like `EventCursor` but simpler. There is one sort, so no sort tag,
+  and `PARTS = 2`. Same rule: any decode problem → 400 (`EventListRequestInvalidException`, reused
+  because it is simply "bad list parameter").
+- `EventShowItem.from(row, prices)`: `row.timezone().getId()` turns `ZoneId` into the text
+  `"Asia/Kolkata"`, the same shape as the event list.
+- Nested `Venue` and `Price` records produce the nested JSON `"venue": {…}`, `"prices": […]`.
+
+### 10.6 Controller and security
+
+- `@GetMapping("/{id}/shows")` in `EventReadController`, **not** in `ShowController`: that class
+  has `@PreAuthorize("hasAnyRole('ORGANIZER', 'ADMIN')")` on the class, so a GET there would
+  refuse anonymous readers. Same reason as 5a's detail endpoint. Spring routes by path **and**
+  method: GET → `EventReadController.shows`, POST → `ShowController`.
+- `Authentication authentication`: null for anonymous; `Callers.ofNullable` → `Caller` or null.
+- `SecurityConfig`: `"/api/v1/events/*"` matches exactly one segment after `events/`, so it does
+  **not** cover `/events/{id}/shows`. The new pattern `"/api/v1/events/*/shows"` does. Without it,
+  anonymous → 401 and the matrix fails.
+
+### 10.7 Check questions
+
+1. Why are prices loaded in a third query instead of joined into the shows query?
+2. What would the statement count be for limit 50 if `EventShowItem.from` called
+   `show.getPrices()` on entities, with and without `default_batch_fetch_size: 50`?
+3. Why is the GET in `EventReadController` and not next to the POST in `ShowController`?
+4. When would you pick native SQL over a JPQL constructor projection?
+
+### 10.8 Interview line
+
+"Shows of an event come back in a constant three queries: the event for the visibility check,
+one JPQL constructor projection joining shows to venues with a keyset cursor, and one IN query
+for the prices of the whole page, grouped in memory. Joining prices into the page query would
+multiply rows and break LIMIT; lazy loading would be 1 + N. A test asserts exactly three for 5,
+20 and 50 rows."
+
+### 10.9 Check of the learner's typed files (2026-12-28)
+
+7 of 9 pieces identical to the verified version (only some Javadoc comments left out). 2 fixes:
+
+| File | What was there | Why it's wrong | Fix |
+| --- | --- | --- | --- |
+| `EventShowItem` | `import …application.ShowView.Price;` and `import …domain.Venue;` (IDE auto-import) | The record declares its **own** nested `Price` and `Venue`. Two different classes with the same short name: the reader (and possibly the compiler, in the record header) can pick the wrong one. `domain.Venue` is the **entity**: entities must never reach the API (SPEC 0.6) | both imports removed; the nested records are used |
+| `ShowCursor.decode` | `catch (Exception e)` | Catches everything, including real programming bugs (e.g. a `NullPointerException`), and hides them as "bad cursor" 400s | `catch (IllegalArgumentException \| DateTimeException e)`: exactly the failures bad input can cause |
+
+Lesson: when the IDE offers "import class X", check **which** X. Catch the exceptions you
+expect, not `Exception`.
+
+## Q11. Part 5c: the seed script and the EXPLAIN drill (2026-12-28)
+
+Learner's 5c build: full clean verify 384 run, 0 failures, 3 skipped, Checkstyle 0 (after the
+two fixes in 10.9).
+
+### 11.1 Files (written by Claude, tested in a throwaway Postgres 18.7 container)
+
+| File | What it does |
+| --- | --- |
+| `scripts/seed/catalog-seed.sql` | 50 venues (10 cities × 5), 2,000 events (~85% PUBLISHED), 5,000 shows (~10% past), ~12,500 prices. Deletes its old rows first, then `ANALYZE` |
+| `scripts/seed/explain-catalog.sql` | 5 experiments, each index WITHOUT and WITH it, via `BEGIN; DROP INDEX; EXPLAIN (ANALYZE, BUFFERS); ROLLBACK;` |
+
+Claude's test run: migrations V1-V10 applied by psql, seed run **twice** (same counts both times:
+50 / 2,000 / 1,696 published / 5,000 shows / 4,470 upcoming), EXPLAIN script: 11 plans, 0 errors.
+
+### 11.2 How the seed works, piece by piece
+
+- `\set ON_ERROR_STOP on`: psql stops at the first error. Without it, psql continues after an
+  error and you'd get half a seed.
+- `\set seed_org '5eed…'` and `:'seed_org'`: a psql variable; `:'name'` pastes it as a quoted
+  literal. Every seeded event has this organizer id, so the seed can find **and delete its own
+  rows** (and never touches real local data).
+- `BEGIN … COMMIT`: the whole seed is one transaction: all or nothing.
+- Delete order: `show_pricing` → `shows` → `events` → `venues`: children before parents, or the
+  foreign keys refuse the delete.
+- `md5('seed-event-' || g)::uuid`: md5 gives 32 hex characters, exactly the size of a UUID. So
+  event 17 always gets the same id on every run (`gen_random_uuid()` would differ each time), and
+  a show can point at "event 17" by computing the same md5.
+- `setseed(0.42)`: fixes the sequence that `random()` returns, so titles, statuses and dates come
+  out the same every run (repeatable measurements).
+- `generate_series(1, 2000) AS g`: a virtual table of numbers 1…2000; one INSERTed row per number.
+- `(ARRAY['Mumbai', …])[1 + g % 10]`: Postgres arrays start at **1**, hence `1 +`.
+- `(SELECT g, random() AS r …) AS x` then `CASE WHEN r < 0.85 …`: one random number per row,
+  used for the status split (85 / 10 / 5 %).
+- Show times: `date_trunc('day', now()) + (0…199 − 20) days + 18…21 hours` → from 20 days ago to
+  ~180 days ahead, evenings. Past shows get status COMPLETED (realistic and allowed by the CHECK).
+- `ANALYZE` at the end: refresh the planner's statistics now (Q9.3: stale statistics = wrong
+  plans), instead of waiting for autovacuum.
+
+**Bug found while testing (good lesson):** first version priced VIP with
+`WHERE t.tier <> 'VIP' OR random() < 0.5`. Result: exactly 10,000 prices, **no VIP at all**. The
+condition only mentions `t` (the 3-row VALUES list), so the planner **pushed it down** and
+evaluated it once per tier, not once per show; VIP lost its single coin flip. Fix: flip the coin
+per show in a subquery (`random() < 0.5 AS has_vip`) and filter on `s.has_vip`. Now ~2,476 VIP
+prices. Lesson: a **volatile** function (`random()`, `now()` in some contexts) in a WHERE can be
+evaluated fewer times than you think; check counts after every seed.
+
+### 11.3 How to run it locally (learner)
+
+```powershell
+docker compose --profile core up -d
+# start the app once with the local profile so Flyway creates tables V1-V10, then stop it (Ctrl+C)
+./mvnw -q package -DskipTests
+java -jar apps/ticketing-app/target/ticketing-app-0.1.0-SNAPSHOT.jar --spring.profiles.active=local
+# seed, then the drill
+Get-Content scripts/seed/catalog-seed.sql -Raw | docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"'
+Get-Content scripts/seed/explain-catalog.sql -Raw | docker compose exec -T postgres sh -c 'psql -U "$POSTGRES_USER" -d "$POSTGRES_DB"' > $env:TEMP\explain.txt
+```
+
+`sh -c '… "$POSTGRES_USER" …'` in single quotes: the variables are expanded **inside** the
+container, from its own environment, so the password never appears on your command line.
+
+### 11.4 The 5 experiments (predict before running)
+
+| # | Query | Index on trial |
+| --- | --- | --- |
+| 1 | `WHERE search_vector @@ websearch_to_tsquery('english', 'jazz')` | GIN `ix_events_search_vector` |
+| 2 | `WHERE status = … AND category = …`, common (PUBLISHED, COMEDY) and rare (CANCELLED, COMEDY) | `ix_events_status_category` |
+| 3 | shows of the busiest event, upcoming, soonest first, LIMIT 21 | `ix_shows_event_starts` |
+| 4 | the real public list (`LATERAL`) with `city = 'Pune'` | `ix_shows_event_starts` |
+| 5 | `venues WHERE city = 'Pune'` | trial `venues(city)` (created and rolled back) |
+
+Results and the decisions go into the indexing-basics card (5d) and Q12.
+
+## Q12. EXPLAIN drill results (learner's local stack, 2026-12-28)
+
+Seed counts identical to Claude's throwaway-container run (50 / 2,000 / 1,696 / 5,000 / 4,470 /
+12,476): the seed is repeatable. Table sizes: events 2,000 rows = 74 pages, shows 5,000 = 85
+pages, venues 50 = 1 page. (The learner ran without writing predictions first.)
+
+| # | Query | WITHOUT index | WITH index | Pages read (buffers) | Time |
+| --- | --- | --- | --- | --- | --- |
+| 1 | full-text "jazz" (195 of 2,000) | Seq Scan | **Seq Scan** (index NOT used: see 12.2) | 74 → 74 | 1.15 → 0.93 ms |
+| 2a/2b | PUBLISHED + COMEDY (266 rows) | Seq Scan | Bitmap Heap Scan | 74 → 76 | 0.44 → 0.39 ms |
+| 2c | CANCELLED + COMEDY (13 rows) | (not run) | Bitmap Heap Scan | → 14 | 0.14 ms |
+| 3 | shows of one event, LIMIT 21 | Seq Scan + Sort | Bitmap Heap Scan + Sort | 89 → 13 | 0.86 → 0.46 ms |
+| 4 | **public list, city=Pune (LATERAL)** | Seq Scan on shows **× 1,696 loops** | Index Scan × 1,696 | **145,930 → 7,216** | **1,771 → 12.7 ms (~139×)** |
+| 5 | venues city=Pune | Seq Scan | trial index **ignored**: Seq Scan | 1 → 1 | 0.03 ms |
+
+### 12.1 What each result teaches
+
+- **#4 is the headline.** `loops=1696` on `Seq Scan on shows`: the LATERAL subquery runs once per
+  published event, and without the index each run reads all 85 pages of `shows`:
+  1,696 × 85 ≈ 144,160 pages. With `ix_shows_event_starts (event_id, starts_at)` each run jumps
+  straight to that event's shows (about 4 pages). 1.77 s → 12.7 ms. An index matters most when a
+  query runs **inside a loop**. Also visible: **JIT** switched on in 4a because the estimated
+  cost was huge (316,982); it spent 96 ms compiling, which didn't help.
+- **#2: the planner used the index for common values, but it bought nothing.** `Heap Blocks:
+  exact=74` = it still visited every page of the table; 76 buffers vs 74 for the Seq Scan. When
+  ~13% of rows match and they are spread over every page, an index can't skip pages. For the
+  rare combination (13 rows) it read 14 pages instead of 74: that's where `(status, category)`
+  pays off.
+- **#3:** 89 → 13 pages. A `Sort` remains because the index is `(event_id, starts_at)` and the
+  query orders by `starts_at, id` (the `id` tie-break isn't in the index), and a Bitmap scan
+  returns rows in page order, not index order. With 10 rows the sort costs nothing.
+- **#5 → decision: no index on `venues(city)`.** The table is 1 page. The planner ignored the
+  trial index even with fresh statistics: reading 1 page is the cheapest possible plan. Adding it
+  would only cost writes. Revisit if venues grow to thousands.
+
+### 12.2 Surprise: the GIN index was not used for "jazz" (#1)
+
+In Claude's throwaway container the same query used `Bitmap Index Scan on
+ix_events_search_vector` (1.09 → 0.36 ms). On the learner's database: Seq Scan both times.
+
+Hypothesis (SPEC 0.3: one hypothesis, one experiment): GIN indexes have a **pending list**
+(`fastupdate`, on by default). New rows are first appended to an unsorted list and merged into
+the real index later, by **VACUUM** or autovacuum, not by a manual ANALYZE. Right after the seed,
+all 2,000 entries sit in the pending list; the planner knows a search would have to scan that
+whole list, estimates the index as expensive and picks the Seq Scan. Claude's container had run
+the seed three times with time in between, so autovacuum had probably flushed it.
+
+Experiment: `VACUUM events;` then the same EXPLAIN. Prediction: Bitmap Index Scan on
+`ix_events_search_vector`.
+
+### 12.3 A limit of the list query, visible in #4 (for later)
+
+Even with the index, #4 computes `nextShow` for **all 1,696 published events** (Nested Loop
+`rows=318`, then `top-N heapsort` keeps 21). The work grows with the number of events, not with
+the page size: fine at 2,000 events, slow at 1,000,000. Fixes when needed (Phase 5 benchmark):
+a denormalized `events.next_show_at` column (with its own index) kept up to date when shows
+change, so the list becomes an index range scan with LIMIT. Recorded, not built now.
+
+### 12.4 Experiment result: hypothesis confirmed (2026-12-28)
+
+Learner ran `VACUUM events;` then the same EXPLAIN:
+
+```
+Bitmap Heap Scan on events  (actual time=0.418..0.536 rows=195)
+  Heap Blocks: exact=71
+  Buffers: shared hit=74
+  ->  Bitmap Index Scan on ix_events_search_vector  (rows=195)  Buffers: shared hit=3
+Execution Time: 0.721 ms
+```
+
+- The planner now uses the GIN index: the pending list was the cause.
+- But look at `Heap Blocks: exact=71` of 74 pages: 195 matches spread over almost every page,
+  so the index saves little at this size (74 buffers either way; 0.93 → 0.72 ms). Full-text
+  indexes pay off on big tables and rare words; on 2,000 rows they are about even.
+- **Fix in the seed:** step 6 is now `VACUUM ANALYZE` instead of `ANALYZE` (VACUUM can't run
+  inside BEGIN/COMMIT, so it stays after the COMMIT). Claude re-tested on a fresh container with
+  a single seed run: `Bitmap Index Scan on ix_events_search_vector` straight away.
+- Production lesson: after a large bulk load into a table with a GIN index, run `VACUUM`
+  (or lower `gin_pending_list_limit`), or full-text search can be slow until autovacuum runs.
+  Interview line: "ANALYZE updates statistics; VACUUM also cleans up, including flushing the GIN
+  pending list."

@@ -5,6 +5,8 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.jayway.jsonpath.JsonPath;
 import com.ticketing.support.PostgresIntegrationTest;
+import com.ticketing.support.QueryCounter;
+import com.ticketing.support.QueryCounter.Counted;
 import jakarta.persistence.EntityManagerFactory;
 import java.net.http.HttpResponse;
 import java.time.Duration;
@@ -14,8 +16,6 @@ import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.stream.Collectors;
-import org.hibernate.SessionFactory;
-import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -115,33 +115,30 @@ class ShowIntegrationTest extends PostgresIntegrationTest {
   void should_insertFiveThousandSeatsInBatches_when_arenaShowIsScheduled() throws Exception {
     String arenaId = createVenue(aliceToken, ARENA);
     String eventId = createEvent(aliceToken);
-    Statistics stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
-    stats.setStatisticsEnabled(true);
-    stats.clear();
-    try {
-      HttpResponse<String> response =
-          schedule(
-              aliceToken,
-              eventId,
-              showJson(arenaId, inDays(40), inDays(40, 3), now(), ARENA_PRICES));
+    Counted<HttpResponse<String>> scheduled =
+        QueryCounter.count(
+            entityManagerFactory,
+            () ->
+                schedule(
+                    aliceToken,
+                    eventId,
+                    showJson(arenaId, inDays(40), inDays(40, 3), now(), ARENA_PRICES)));
+    HttpResponse<String> response = scheduled.result();
 
-      assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
-      String showId = JsonPath.read(response.body(), "$.id");
-      assertThat((Integer) JsonPath.read(response.body(), "$.seatCount")).isEqualTo(5_000);
-      // seat count = sections x rows x seats (SPEC P1-T4 Tests)
-      assertThat(seatsPerSection(showId))
-          .containsExactlyInAnyOrderEntriesOf(
-              Map.of("Gold", 200L, "Silver", 2_000L, "General", 2_800L));
-      // ADR-014: assert the CAUSE of speed, not the clock. Batched: the seat INSERT is prepared
-      // once and reused for every batch, so the whole request prepares a handful of statements
-      // (load event, venue, sections; insert show, prices, seats). Without batching: over 5,000.
-      // Timing lives in SeatBatchingDrillTest (-Ddrill=true) and the batch-inserts card.
-      assertThat(stats.getPrepareStatementCount())
-          .as("JDBC statements prepared for a 5,000-seat show")
-          .isLessThan(50);
-    } finally {
-      stats.setStatisticsEnabled(false);
-    }
+    assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
+    String showId = JsonPath.read(response.body(), "$.id");
+    assertThat((Integer) JsonPath.read(response.body(), "$.seatCount")).isEqualTo(5_000);
+    // seat count = sections x rows x seats (SPEC P1-T4 Tests)
+    assertThat(seatsPerSection(showId))
+        .containsExactlyInAnyOrderEntriesOf(
+            Map.of("Gold", 200L, "Silver", 2_000L, "General", 2_800L));
+    // ADR-014: assert the CAUSE of speed, not the clock. Batched: the seat INSERT is prepared
+    // once and reused for every batch, so the whole request prepares a handful of statements
+    // (load event, venue, sections; insert show, prices, seats). Without batching: over 5,000.
+    // Timing lives in SeatBatchingDrillTest (-Ddrill=true) and the batch-inserts card.
+    assertThat(scheduled.statements())
+        .as("JDBC statements prepared for a 5,000-seat show")
+        .isLessThan(50);
   }
 
   @Test

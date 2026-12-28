@@ -4,6 +4,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 
 import com.jayway.jsonpath.JsonPath;
 import com.ticketing.support.PostgresIntegrationTest;
+import com.ticketing.support.QueryCounter;
+import com.ticketing.support.QueryCounter.Counted;
 import jakarta.persistence.EntityManagerFactory;
 import java.net.URLEncoder;
 import java.net.http.HttpResponse;
@@ -15,8 +17,6 @@ import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.UUID;
-import org.hibernate.SessionFactory;
-import org.hibernate.stat.Statistics;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -295,19 +295,14 @@ class EventListIntegrationTest extends PostgresIntegrationTest {
       insertShow(event, hall, days(i), "SCHEDULED");
       insertShow(event, hall, days(i + 100), "SCHEDULED"); // a second show per event
     }
-    Statistics stats = entityManagerFactory.unwrap(SessionFactory.class).getStatistics();
-    stats.setStatisticsEnabled(true);
-    stats.clear();
-    try {
-      HttpResponse<String> response = list("city=" + enc(city) + "&limit=" + limit);
+    Counted<HttpResponse<String>> page =
+        QueryCounter.count(
+            entityManagerFactory, () -> list("city=" + enc(city) + "&limit=" + limit));
 
-      assertThat(response.statusCode()).as(response.body()).isEqualTo(200);
-      assertThat(ids(response)).hasSize(limit);
-      // the N+1 drill gave 1 + N; the projection must stay at 1 for 5, 20 and 50 rows
-      assertThat(stats.getPrepareStatementCount()).as("SQL statements for one page").isEqualTo(1);
-    } finally {
-      stats.setStatisticsEnabled(false);
-    }
+    assertThat(page.result().statusCode()).as(page.result().body()).isEqualTo(200);
+    assertThat(ids(page.result())).hasSize(limit);
+    // the N+1 drill gave 1 + N; the projection must stay at 1 for 5, 20 and 50 rows
+    assertThat(page.statements()).as("SQL statements for one page").isEqualTo(1);
   }
 
   // ---------- helpers ----------

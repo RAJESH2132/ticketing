@@ -510,3 +510,22 @@ Status:
       Learner typed it (2026-12-27): 11 files identical to the verified version; targeted run
       96/96 (list 26, detail 14, matrix 56), Checkstyle 0. Full clean verify (learner):
       355 run, 0 failures, 0 errors, 3 skipped (drills), Checkstyle 0, BUILD SUCCESS.
+      Committed by learner: 8fb7e3b.
+- [x] 5c decisions (learner: "go with recommendations"): ADR-016. Check answers by Claude, notes Q9.
+- [x] 5c tests first (Claude, 2026-12-27): EventShowsIntegrationTest 25 (red: 405), matrix +4
+      (LIST_SHOWS), QueryCounter helper (EventList + ShowIntegration refactored, still green).
+- [x] 5c build: full code given in chat (2026-12-27). Claude verified first: shows 25/25, detail 14/14,
+      matrix 60/60; full verify 384 run, 0 failures, Checkstyle 0; then removed it. Notes Q10.
+- [x] 5c build typed by learner: 2 fixes by Claude (wrong imports in EventShowItem, catch Exception in
+      ShowCursor; notes 10.9). Full clean verify (learner): 384 run, 0 failures, 3 skipped, Checkstyle 0.
+- [x] 5c seed + EXPLAIN scripts (Claude, 2026-12-28): scripts/seed/catalog-seed.sql,
+      explain-catalog.sql; tested in a throwaway container (seed twice, 11 plans). VIP push-down bug
+      found and fixed. Notes Q11.
+- [x] 5c EXPLAIN drill (learner, 2026-12-28; no predictions written): list query 1,771 → 12.7 ms
+      (145,930 → 7,216 pages) with ix_shows_event_starts; status/category index only helps rare
+      values; venues(city) NOT added (1 page, trial index ignored). GIN not used after the seed:
+      pending list; VACUUM fixed it (learner ran the experiment) → seed now VACUUM ANALYZE
+      (Claude re-tested). Notes Q12. Results go into the indexing-basics card in 5d.
+- [ ] 5c commit (learner).
+- [ ] 5d: cards lazy-vs-eager, n-plus-one, keyset-pagination, indexing-basics; quiz; README;
+      diagram (V10 search_vector, read-side layers); PR.

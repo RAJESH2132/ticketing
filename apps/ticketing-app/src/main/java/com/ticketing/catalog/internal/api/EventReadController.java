@@ -3,6 +3,7 @@ package com.ticketing.catalog.internal.api;
 import com.ticketing.catalog.internal.application.EventListPage;
 import com.ticketing.catalog.internal.application.EventListParams;
 import com.ticketing.catalog.internal.application.EventQueryService;
+import com.ticketing.catalog.internal.application.EventShowPage;
 import com.ticketing.catalog.internal.application.EventView;
 import com.ticketing.catalog.internal.domain.EventCategory;
 import java.time.Instant;
@@ -62,5 +63,18 @@ class EventReadController {
       @RequestParam(required = false) Integer limit) {
     return eventQueryService.list(
         new EventListParams(q, category, city, from, to, sort, cursor, limit));
+  }
+
+  /**
+   * Upcoming shows of one event (ADR-016). Public, but a DRAFT event's shows only for its owner or
+   * an admin (404 otherwise). The POST on the same path lives in ShowController (organizers only).
+   */
+  @GetMapping("/{id}/shows")
+  EventShowPage shows(
+      @PathVariable UUID id,
+      Authentication authentication,
+      @RequestParam(required = false) String cursor,
+      @RequestParam(required = false) Integer limit) {
+    return eventQueryService.listShows(id, Callers.ofNullable(authentication), cursor, limit);
   }
 }
