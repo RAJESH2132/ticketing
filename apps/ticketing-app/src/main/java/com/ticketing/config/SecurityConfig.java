@@ -65,7 +65,15 @@ class SecurityConfig {
                     "/api/v1/auth/refresh",
                     "/api/v1/auth/logout")
                 .permitAll()
-                .requestMatchers(HttpMethod.GET, "/api/v1/venues") // public catalog: anyone reads
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/api/v1/venues",
+                    "/api/v1/events") // public catalog: anyone reads
+                .permitAll()
+                .requestMatchers(
+                    HttpMethod.GET,
+                    "/api/v1/events/*", // public event detail (ADR-013)
+                    "/api/v1/events/*/shows") // its shows (ADR-016)
                 .permitAll()
                 .requestMatchers(
                     "/actuator/health",

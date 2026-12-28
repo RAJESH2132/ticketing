@@ -5,6 +5,9 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 
 import com.jayway.jsonpath.JsonPath;
 import com.ticketing.support.PostgresIntegrationTest;
+import com.ticketing.support.QueryCounter;
+import com.ticketing.support.QueryCounter.Counted;
+import jakarta.persistence.EntityManagerFactory;
 import java.net.http.HttpResponse;
 import java.time.Duration;
 import java.time.Instant;
@@ -21,8 +24,9 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * P1-T4 4c: POST /api/v1/events/{id}/shows creates the show, its prices and EVERY seat in one
- * transaction (SPEC P1-T4, ADR-009, ADR-012). Seat count = sections x rows x seats. Accept: a
- * 5,000-seat show in well under a second.
+ * transaction (SPEC P1-T4, ADR-009, ADR-012). Seat count = sections x rows x seats. The "5,000
+ * seats well under a second" rule is checked through batching here and timed in the drill
+ * (ADR-014).
  */
 class ShowIntegrationTest extends PostgresIntegrationTest {
 
@@ -57,6 +61,7 @@ class ShowIntegrationTest extends PostgresIntegrationTest {
       """;
 
   @Autowired JdbcTemplate jdbc;
+  @Autowired EntityManagerFactory entityManagerFactory;
 
   private String aliceToken;
   private String smallHallId;
@@ -107,17 +112,18 @@ class ShowIntegrationTest extends PostgresIntegrationTest {
   }
 
   @Test
-  void should_createFiveThousandSeatsWellUnderOneSecond_when_arenaShowIsScheduled()
-      throws Exception {
+  void should_insertFiveThousandSeatsInBatches_when_arenaShowIsScheduled() throws Exception {
     String arenaId = createVenue(aliceToken, ARENA);
     String eventId = createEvent(aliceToken);
-    schedule(aliceToken, eventId, validShow(smallHallId)); // warm-up: JIT, pools, caches
-
-    long started = System.nanoTime();
-    HttpResponse<String> response =
-        schedule(
-            aliceToken, eventId, showJson(arenaId, inDays(40), inDays(40, 3), now(), ARENA_PRICES));
-    long elapsedMillis = Duration.ofNanos(System.nanoTime() - started).toMillis();
+    Counted<HttpResponse<String>> scheduled =
+        QueryCounter.count(
+            entityManagerFactory,
+            () ->
+                schedule(
+                    aliceToken,
+                    eventId,
+                    showJson(arenaId, inDays(40), inDays(40, 3), now(), ARENA_PRICES)));
+    HttpResponse<String> response = scheduled.result();
 
     assertThat(response.statusCode()).as(response.body()).isEqualTo(201);
     String showId = JsonPath.read(response.body(), "$.id");
@@ -126,7 +132,13 @@ class ShowIntegrationTest extends PostgresIntegrationTest {
     assertThat(seatsPerSection(showId))
         .containsExactlyInAnyOrderEntriesOf(
             Map.of("Gold", 200L, "Silver", 2_000L, "General", 2_800L));
-    assertThat(elapsedMillis).as("5,000-seat show took %d ms", elapsedMillis).isLessThan(1_000);
+    // ADR-014: assert the CAUSE of speed, not the clock. Batched: the seat INSERT is prepared
+    // once and reused for every batch, so the whole request prepares a handful of statements
+    // (load event, venue, sections; insert show, prices, seats). Without batching: over 5,000.
+    // Timing lives in SeatBatchingDrillTest (-Ddrill=true) and the batch-inserts card.
+    assertThat(scheduled.statements())
+        .as("JDBC statements prepared for a 5,000-seat show")
+        .isLessThan(50);
   }
 
   @Test

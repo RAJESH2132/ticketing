@@ -16,4 +16,9 @@ final class Callers {
             .anyMatch(a -> a.getAuthority().equals("ROLE_ADMIN"));
     return new Caller(UUID.fromString(jwt.getSubject()), admin);
   }
+
+  /** For public endpoints: the caller if a valid token was sent, null for anonymous. */
+  static Caller ofNullable(Authentication authentication) {
+    return authentication == null ? null : of(authentication);
+  }
 }

@@ -98,6 +98,13 @@ public class Event {
     return organizerId.equals(userId);
   }
 
+  /**
+   * Anyone may see PUBLISHED and CANCELLED events; a DRAFT only its owner or an admin (ADR-013).
+   */
+  public boolean isPubliclyVisible() {
+    return status != EventStatus.DRAFT;
+  }
+
   /** Shows may be added to DRAFT and PUBLISHED events, never to a CANCELLED one (ADR-012). */
   public void ensureAcceptsShows() {
     if (status == EventStatus.CANCELLED) {

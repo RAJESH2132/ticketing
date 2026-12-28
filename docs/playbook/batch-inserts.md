@@ -69,7 +69,7 @@ Three things together (part 4c):
 
 | Failure | Guard | Proved by |
 | --- | --- | --- |
-| No batching | the three settings in section 2 | `SeatBatchingDrillTest` (10,763 → 1,537 ms); `ShowIntegrationTest` 5,000 seats < 1 s |
+| No batching | the three settings in section 2 | `SeatBatchingDrillTest` (10,763 → 1,537 ms); `ShowIntegrationTest`: 5,000-seat show prepares < 50 statements (fails with batching off; ADR-014: assert batching, not time) |
 | IDENTITY ids | UUIDs made in Java (or `SEQUENCE` with a pooled allocation) | same drill: 1 prepared statement |
 | `save()` → merge | `entityManager.persist()` for bulk inserts | same drill |
 | Interleaved tables | `order_inserts: true` | settings in run B |

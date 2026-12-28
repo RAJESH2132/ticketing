@@ -1,6 +1,9 @@
 # Progress
 
-## Current: Phase 1, P1-T4 Catalog write side (started 2026-12-14, branch `phase1/catalog-write`). P1-T3 done (PR #7, 91a9eaf)
+## Current: Phase 1, P1-T5 Catalog read side (started 2026-12-26, branch `phase1/catalog-read`). P1-T4 done (PR #8, 71ace60, 2026-12-26)
+
+Revision plan (learner, 2026-12-26): revise task by task (P1-T1 … P1-T12) after Phase 1 is
+complete, using the notes, docs/review-queue.md, the playbook cards and the diagrams.
 
 Working style: the learner writes and runs the code; Claude explains, hints and reviews.
 Every question asked goes into `docs/notes/p0-t1-repo-and-build.md`.
@@ -450,7 +453,8 @@ Status:
         Q29.1; all 6 added to docs/review-queue.md to re-answer from memory.
   - [x] README (Claude, 2026-12-26): status line, P1-T4 feature row, Catalog API table,
         Measured results (drill + 5,000-seat test, with hardware), diagram link, what's next.
-  - [ ] Commit docs; push branch; PR phase1/catalog-write → main (check gh account first).
+  - [x] Docs commit 6ffd1ca; branch pushed with git push (RAJESH2132 remote), 2026-12-26.
+  - [x] PR #8 phase1/catalog-write → main, squash-merged as 71ace60 (2026-12-26). **P1-T4 done.**
 
 Side work (outside the repo): React test client `C:\Users\fastp\Personal\client-ticketing`
 (Vite + React + TS, port 5173, proxy /api → :8080). Email login, refresh and Google via the mock
@@ -467,3 +471,77 @@ verified in the browser on 2026-12-13. Not SPEC P1-T11 (that stays `frontend/` i
 
 "Read docs/progress.md and the current phase in section 8 of SPEC.md. Summarize where we
 are and continue with the next task."
+
+## P1-T5 Catalog read side and the N+1 drill
+
+Plan (4 parts, proposed 2026-12-26):
+- 5a search + detail: V10 `search_vector` (generated, GIN) + `events (status, category)` index;
+  `GET /events/{id}` public with ETag / 304; who may see DRAFT events.
+- 5b N+1 drill first (venues list with plain lazy loading → count queries; a deliberate
+  `LazyInitializationException`), then `GET /events`: filters q, city, category, from, to; keyset
+  cursor; DTO projection; query-count assertions; stability under inserts.
+- 5c `GET /events/{id}/shows` (deferred by ADR-012); seed ~2,000 events + 5,000 shows; EXPLAIN
+  before/after each index.
+- 5d cards lazy-vs-eager, n-plus-one, keyset-pagination, indexing-basics; quiz; README; PR.
+
+Status:
+- [x] Step 1 EXPLAIN (2026-12-26): notes p1-t5 Q1; both check answers correct (add-ons in Q1.8).
+- [x] 5a decisions (learner: "go with recommendations"): ADR-013. Notes Q2.
+- [x] 5a tests first (Claude, 2026-12-26): EventReadIntegrationTest 14, matrix +4 (GET_EVENT),
+      Flyway 1-10. Compile OK (HTTP only).
+- [x] 5a build (learner): V10, SecurityConfig permitAll GET /api/v1/events/*, read service +
+      controller (ETag/304, optional caller). Full code given 2026-12-26; notes Q3 (short) and Q4 (line by line,
+      learner did not know most parts). Learner run 2026-12-26: EventRead 14, Event 27,
+      RoleMatrix 52, Flyway 1 → 94/94 green.
+- [x] 5a full verify (learner): 323 run, 1 flaky failure (5,000-seat show 1,049 ms > 1 s, load,
+      not 5a). 5a committed by learner: b821c97.
+- [x] ADR-014 (learner: "assert batching, not time"): ShowIntegrationTest now asserts < 50
+      prepared statements instead of < 1 s; proven red with batch_size=0, green normally (24/24).
+      README + batch-inserts card updated. Notes Q5. Committed by learner.
+- [x] 5b step 1 N+1 drill (learner, 2026-12-26): prediction naive 6/21/51, fetch join 1: exact.
+      Run 1: naive 6/21/51, fetch join 1/1/1, LazyInitializationException (no session).
+      Run 2 default_batch_fetch_size=50: naive 2/2/2. Notes Q6.
+- [x] 5b step 2 decisions (learner: "go with recommendations"): ADR-015. Notes Q7.
+- [x] 5b tests first (Claude, 2026-12-26): EventListIntegrationTest 26, matrix +4 (LIST_EVENTS).
+      Compile OK (HTTP + SQL only).
+- [x] 5b build: full code given in chat (2026-12-26). Claude verified it first: list 26/26, detail 14/14,
+      matrix 56/56, full verify 355 run 0 failures, Checkstyle 0; then removed it. Learner types it.
+      Notes Q8 (line by line).
+      Learner typed it (2026-12-27): 11 files identical to the verified version; targeted run
+      96/96 (list 26, detail 14, matrix 56), Checkstyle 0. Full clean verify (learner):
+      355 run, 0 failures, 0 errors, 3 skipped (drills), Checkstyle 0, BUILD SUCCESS.
+      Committed by learner: 8fb7e3b.
+- [x] 5c decisions (learner: "go with recommendations"): ADR-016. Check answers by Claude, notes Q9.
+- [x] 5c tests first (Claude, 2026-12-27): EventShowsIntegrationTest 25 (red: 405), matrix +4
+      (LIST_SHOWS), QueryCounter helper (EventList + ShowIntegration refactored, still green).
+- [x] 5c build: full code given in chat (2026-12-27). Claude verified first: shows 25/25, detail 14/14,
+      matrix 60/60; full verify 384 run, 0 failures, Checkstyle 0; then removed it. Notes Q10.
+- [x] 5c build typed by learner: 2 fixes by Claude (wrong imports in EventShowItem, catch Exception in
+      ShowCursor; notes 10.9). Full clean verify (learner): 384 run, 0 failures, 3 skipped, Checkstyle 0.
+- [x] 5c seed + EXPLAIN scripts (Claude, 2026-12-28): scripts/seed/catalog-seed.sql,
+      explain-catalog.sql; tested in a throwaway container (seed twice, 11 plans). VIP push-down bug
+      found and fixed. Notes Q11.
+- [x] 5c EXPLAIN drill (learner, 2026-12-28; no predictions written): list query 1,771 → 12.7 ms
+      (145,930 → 7,216 pages) with ix_shows_event_starts; status/category index only helps rare
+      values; venues(city) NOT added (1 page, trial index ignored). GIN not used after the seed:
+      pending list; VACUUM fixed it (learner ran the experiment) → seed now VACUUM ANALYZE
+      (Claude re-tested). Notes Q12. Results go into the indexing-basics card in 5d.
+- [x] 5c commit (learner): 1c362e7.
+- [x] 5d cards by Claude (2026-12-28): lazy-vs-eager, n-plus-one, keyset-pagination,
+      indexing-basics (all 7 sections, evidence from the drills); accepted with "complete everything".
+- [x] 5d quiz: 3 questions answered by Claude on request (notes Q13); 3 rows in review-queue.
+- [x] 5d README (feature row, Catalog API GET rows, read-side measured results), diagram (V10
+      search_vector built, catalog index decisions, read-side layer diagram, changelog), playbook index.
+- [x] P1-T5 DONE (2026-12-28). Branch phase1/catalog-read, PR to main by the learner.
+
+  **P1-T5 summary (5 lines)**
+  1. Public reads: event detail (ETag/304), event list (full-text, filters, keyset cursor), shows of an event.
+  2. Every list is a DTO projection with a constant, asserted statement count (1 and 3) via QueryCounter.
+  3. N+1 reproduced on purpose (51 → 1); LazyInitializationException shown with OSIV off.
+  4. EXPLAIN drill on seeded data: the shows index makes the list 139x faster; venues(city) not added;
+     GIN pending list found and fixed (seed ends with VACUUM ANALYZE).
+  5. ADR-013 to ADR-016; cards lazy-vs-eager, n-plus-one, keyset-pagination, indexing-basics.
+
+  **Next task proposed:** P1-T6 Seat map (GET /shows/{id}/seats, covering-index projection, ETag).
+- [x] 5d: cards lazy-vs-eager, n-plus-one, keyset-pagination, indexing-basics; quiz; README;
+      diagram (V10 search_vector, read-side layers); PR.

@@ -31,3 +31,7 @@ Decisions live in [`../adr/`](../adr/); learning questions in [`../notes/`](../n
 | [rbac-and-ownership](rbac-and-ownership.md) | P1-T3 | Roles, method security, ownership checks, IDOR, 401/403/404 |
 | [jpa-entity-lifecycle](jpa-entity-lifecycle.md) | P1-T4 | Entity states, cascade, orphan removal, owning side (in progress) |
 | [batch-inserts](batch-inserts.md) | P1-T4 | JDBC batching, why IDENTITY ids defeat it (in progress) |
+| [lazy-vs-eager](lazy-vs-eager.md) | P1-T5 | Fetch types, OSIV off, LazyInitializationException |
+| [n-plus-one](n-plus-one.md) | P1-T5 | 1 + N queries, fixes, query-count assertions |
+| [keyset-pagination](keyset-pagination.md) | P1-T5 | Opaque cursors, limit + 1, stable under inserts |
+| [indexing-basics](indexing-basics.md) | P1-T5 | EXPLAIN before/after, selectivity, GIN pending list |
