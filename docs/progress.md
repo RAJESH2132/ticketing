@@ -526,6 +526,22 @@ Status:
       values; venues(city) NOT added (1 page, trial index ignored). GIN not used after the seed:
       pending list; VACUUM fixed it (learner ran the experiment) → seed now VACUUM ANALYZE
       (Claude re-tested). Notes Q12. Results go into the indexing-basics card in 5d.
-- [ ] 5c commit (learner).
-- [ ] 5d: cards lazy-vs-eager, n-plus-one, keyset-pagination, indexing-basics; quiz; README;
+- [x] 5c commit (learner): 1c362e7.
+- [x] 5d cards by Claude (2026-12-28): lazy-vs-eager, n-plus-one, keyset-pagination,
+      indexing-basics (all 7 sections, evidence from the drills); accepted with "complete everything".
+- [x] 5d quiz: 3 questions answered by Claude on request (notes Q13); 3 rows in review-queue.
+- [x] 5d README (feature row, Catalog API GET rows, read-side measured results), diagram (V10
+      search_vector built, catalog index decisions, read-side layer diagram, changelog), playbook index.
+- [x] P1-T5 DONE (2026-12-28). Branch phase1/catalog-read, PR to main by the learner.
+
+  **P1-T5 summary (5 lines)**
+  1. Public reads: event detail (ETag/304), event list (full-text, filters, keyset cursor), shows of an event.
+  2. Every list is a DTO projection with a constant, asserted statement count (1 and 3) via QueryCounter.
+  3. N+1 reproduced on purpose (51 → 1); LazyInitializationException shown with OSIV off.
+  4. EXPLAIN drill on seeded data: the shows index makes the list 139x faster; venues(city) not added;
+     GIN pending list found and fixed (seed ends with VACUUM ANALYZE).
+  5. ADR-013 to ADR-016; cards lazy-vs-eager, n-plus-one, keyset-pagination, indexing-basics.
+
+  **Next task proposed:** P1-T6 Seat map (GET /shows/{id}/seats, covering-index projection, ETag).
+- [x] 5d: cards lazy-vs-eager, n-plus-one, keyset-pagination, indexing-basics; quiz; README;
       diagram (V10 search_vector, read-side layers); PR.

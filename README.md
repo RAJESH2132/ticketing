@@ -8,7 +8,7 @@ payment failures) are the reason for every technique in it: transactions and loc
 rate limiting, messaging, sagas, resilience, observability and testing.
 
 **Status:** Phase 0 (foundation) complete. Phase 1 (the booking core) in progress: identity
-(P1-T1 to P1-T3) and the catalog write side (P1-T4) are done. See
+(P1-T1 to P1-T3) and the catalog (P1-T4 write side, P1-T5 read side) are done. See
 [`docs/progress.md`](docs/progress.md).
 
 ## Architecture
@@ -60,12 +60,13 @@ Run every check the CI runs: `./mvnw verify` (needs Docker for the Testcontainer
 | Google and Microsoft login (OIDC + PKCE), account linking only on a verified email | Done (Phase 1, P1-T2) |
 | Authorization: roles in the token, method security, ownership checks (404, IDOR-tested), "my sessions" | Done (Phase 1, P1-T3) |
 | Catalog write side: venues with sections; events with a DRAFT → PUBLISHED → CANCELLED state machine and optimistic locking (ETag / If-Match: 412, 428); shows that create every seat in one transaction across modules, with JDBC batch inserts | Done (Phase 1, P1-T4) |
-| Event search and listing, seat maps; booking with concurrency control | Planned (Phase 1) |
+| Catalog read side: public event list with full-text search (generated `tsvector`, GIN), filters and keyset cursor pagination; event detail with ETag / 304; shows of an event. Every list is a DTO projection with a constant, test-asserted number of SQL statements; indexes chosen with EXPLAIN evidence | Done (Phase 1, P1-T5) |
+| Seat maps; booking with concurrency control | Planned (Phase 1) |
 | Caching, rate limiting, observability | Planned (Phase 2) |
 | Kafka, outbox, payment saga | Planned (Phase 3) |
 | Microservices split, gateway, resilience | Planned (Phase 4) |
 
-## Catalog API (so far)
+## Catalog API
 
 | Method and path | Who | Notes |
 | --- | --- | --- |
@@ -75,8 +76,11 @@ Run every check the CI runs: `./mvnw verify` (needs Docker for the Testcontainer
 | `PUT /api/v1/events/{id}` | owner, ADMIN | needs `If-Match`; stale → 412, missing → 428 ([ADR-011](docs/adr/ADR-011-event-updates-use-http-preconditions.md)) |
 | `POST /api/v1/events/{id}/publish`, `/cancel` | owner, ADMIN | illegal move → 409 |
 | `POST /api/v1/events/{id}/shows` | owner, ADMIN | show + prices + every seat in one transaction ([ADR-009](docs/adr/ADR-009-show-seats-written-through-booking-facade.md), [ADR-012](docs/adr/ADR-012-show-creation-rules-and-list-deferred.md)) |
+| `GET /api/v1/events` | anyone | PUBLISHED events with an upcoming show; `q` (full-text), `category`, `city`, `from`, `to`; `sort=date\|relevance`; `cursor`, `limit` 1-50 (default 20); 1 SQL statement per page ([ADR-015](docs/adr/ADR-015-public-event-list-query-and-cursor.md)) |
+| `GET /api/v1/events/{id}` | anyone (DRAFT: owner, ADMIN) | `ETag`; `If-None-Match` → 304 ([ADR-013](docs/adr/ADR-013-public-event-detail-visibility-etag-and-search-vector.md)) |
+| `GET /api/v1/events/{id}/shows` | anyone (DRAFT: owner, ADMIN) | upcoming shows of every status, venue and prices, keyset cursor; 3 SQL statements per page ([ADR-016](docs/adr/ADR-016-event-shows-list-seed-and-explain.md)) |
 
-Someone else's event answers 404, exactly like a missing one, so ids cannot be probed
+Someone else's event, or a DRAFT you may not see, answers 404, exactly like a missing one, so ids cannot be probed
 ([ADR-008](docs/adr/ADR-008-idor-proven-on-sessions-first.md)).
 
 ## Measured results
@@ -93,11 +97,23 @@ Testcontainers). Single runs, so treat them as rough.
 Why 7x and not 50x: batching removes network round trips, not the per-row work in Hibernate and
 PostgreSQL. Details and the drill command: [batch-inserts card](docs/playbook/batch-inserts.md).
 
+Read side (P1-T5), local Docker PostgreSQL 18.7, seeded with `scripts/seed/catalog-seed.sql` (2,000 events, 5,000 shows):
+
+| What | Result |
+| --- | --- |
+| N+1 drill: 50 venues, lazy sections (Hibernate defaults) | 51 statements; fetch join 1; `default_batch_fetch_size: 50` 2 |
+| `GET /events`, page size 5, 20 or 50 | exactly 1 SQL statement (asserted in every build) |
+| `GET /events/{id}/shows`, page size 5, 20 or 50 | exactly 3 SQL statements (asserted in every build) |
+| Public list query (city filter), without vs with `shows (event_id, starts_at)` | 1,771 ms vs 12.7 ms (145,930 vs 7,216 pages read) |
+
+The EXPLAIN drill, the indexes kept and the one not added: [indexing-basics card](docs/playbook/indexing-basics.md).
+
 ## Documentation
 
 - Decisions: [`docs/adr/`](docs/adr/) (version pins, modular monolith first, database as the
   source of truth for seats, token and login design, ownership as 404, HTTP preconditions,
-  seats written through the booking module)
+  seats written through the booking module, public reads and visibility, list query and cursor,
+  shows list, seed and EXPLAIN)
 - Data model: [`docs/diagrams/data-model.html`](docs/diagrams/data-model.html) (tables,
   entities and module layers as Mermaid diagrams; open the file in a browser)
 - Playbook, one card per topic: [`docs/playbook/`](docs/playbook/README.md)
@@ -105,6 +121,5 @@ PostgreSQL. Details and the drill command: [batch-inserts card](docs/playbook/ba
 
 ## What's next
 
-Rest of Phase 1: event listing and full-text search with cursor pagination (P1-T5), seat maps
-(P1-T6), and booking creation with a 200-thread concurrency test that must never double-book a
+Rest of Phase 1: seat maps (P1-T6), and booking creation with a 200-thread concurrency test that must never double-book a
 seat (P1-T7).

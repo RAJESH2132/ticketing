@@ -1239,3 +1239,56 @@ Execution Time: 0.721 ms
   (or lower `gin_pending_list_limit`), or full-text search can be slow until autovacuum runs.
   Interview line: "ANALYZE updates statistics; VACUUM also cleans up, including flushing the GIN
   pending list."
+
+## Q13. P1-T5 quiz (learner asked Claude to answer, 2026-12-28)
+
+Cards drafted by Claude and accepted with the request "answer the quiz and complete everything".
+All three questions go to `docs/review-queue.md` (answered by Claude, not by the learner).
+
+### Q13.1 (what) What is the N+1 problem, and how did this project find, fix and guard against it?
+
+**Model answer.** Load a list of N rows with one query, then touch a lazy relation on each row:
+the ORM fires one more query per row, 1 + N in total. Found on purpose in the drill: 50 venues
+with lazy `sections` cost 51 statements (6 / 21 / 51 for N = 5 / 20 / 50), counted with
+Hibernate `Statistics`. Fixes, by use case:
+- one aggregate with its children: fetch join (1 statement);
+- API lists: DTO projections: the public event list is one native query with a `LATERAL` join
+  (1 statement), shows of an event are a JPQL constructor projection plus one `IN (…)` query for
+  the prices of the whole page (3 statements);
+- safety net: `default_batch_fetch_size: 50` turns a forgotten loop into 1 + ⌈N/50⌉.
+Guard: `QueryCounter` in the tests asserts exactly 1 and exactly 3 statements for page sizes 5,
+20 and 50, so a regression fails the build, not production.
+
+### Q13.2 (why / trade-off) Why keyset pagination for GET /events instead of offset? What do you give up?
+
+**Model answer.** Two reasons. Correctness: with `OFFSET`, an event inserted at the top while a
+user pages moves everything down one place, so page 2 repeats an item (a delete skips one);
+keyset continues strictly after the last `(starts_at, id)` the client saw, which the test
+"inserted between pages" proves. Speed: `OFFSET 100000` reads and discards 100,000 rows; keyset
+seeks to the position through an index, so every page costs the same. The cursor is opaque
+(base64url of sort, key and id), and any malformed or other-sort cursor is a 400. Given up: no
+page numbers, no "jump to page 37", no cheap total count, and every sort option needs its own key
+in the cursor (relevance uses a float rank, stable only while data doesn't change between pages).
+For an infinite-scroll catalog that's the right trade.
+
+### Q13.3 (failure scenario) After a nightly import of 200,000 events, full-text search times out and EXPLAIN shows a Seq Scan on events although the GIN index exists. What happened, how do you confirm it, fix it now, and prevent it?
+
+**Model answer.**
+- **Likely cause:** the GIN index's **pending list**. With `fastupdate` on (the default), new
+  entries go into an unsorted list that is merged into the index only by VACUUM / autovacuum.
+  Right after the import the planner sees a huge pending list, prices the index as expensive,
+  and falls back to a Seq Scan over the much bigger table. (Second suspect: stale statistics,
+  estimated `rows=` far from actual.)
+- **Confirm (one hypothesis, one experiment):** `EXPLAIN (ANALYZE, BUFFERS)` the search, compare
+  estimated vs actual rows; then `VACUUM ANALYZE events;` and EXPLAIN again. If the plan becomes
+  `Bitmap Index Scan on ix_events_search_vector`, the pending list was it. Exactly what we saw on
+  the seed (notes Q12.2, Q12.4).
+- **Fix now:** `VACUUM ANALYZE events;` (no table lock that blocks reads or writes).
+- **Prevent:** end every bulk import with `VACUUM ANALYZE` (our seed does), or lower
+  `gin_pending_list_limit` / set `fastupdate = off` for that index if imports are frequent;
+  monitor search latency (p95) and autovacuum on that table; keep a query-plan check for the
+  search query in the runbook.
+
+### Q13.4 Review-queue entries
+
+Added on 2026-12-28 for N+1, keyset pagination and the GIN pending list (all "answered by Claude").

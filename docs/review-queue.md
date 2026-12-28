@@ -44,3 +44,6 @@ Questions to re-answer from memory later. Remove an item once you answer it well
 | 2026-12-26 | Modules | show_seats in booking with no FK to shows: why, and how is "no show without seats" still guaranteed? | P1-T4 quiz answered by Claude (notes p1-t4 Q29) |
 | 2026-12-26 | Security | Bob POSTs a show to Alice's event: status, why not 403, where decided | P1-T4 quiz answered by Claude (notes p1-t4 Q29) |
 | 2026-12-26 | JPA modelling | Venue sections via @OneToMany + cascade, but Show stores eventId: why the different choice? | P1-T4 quiz answered by Claude (notes p1-t4 Q29) |
+| 2026-12-28 | N+1 | What is N+1; the drill numbers; the fix per use case (fetch join, projection, IN query, batch size); how a test guards it | P1-T5 quiz answered by Claude (notes p1-t5 Q13) |
+| 2026-12-28 | Pagination | Keyset vs offset: the two problems keyset fixes, the cursor contents and validation, what you give up | P1-T5 quiz answered by Claude (notes p1-t5 Q13) |
+| 2026-12-28 | Indexing | Bulk import, then search does a Seq Scan despite the GIN index: cause, how to confirm, fix, prevent | P1-T5 quiz answered by Claude; learner wrote no predictions in the EXPLAIN drill (notes p1-t5 Q12, Q13) |
