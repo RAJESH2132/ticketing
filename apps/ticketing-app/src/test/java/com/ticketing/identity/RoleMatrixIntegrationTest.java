@@ -83,7 +83,9 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
     // P1-T5 5b: public list (ADR-015)
     LIST_EVENTS("GET", "/api/v1/events", null),
     // P1-T5 5c: shows of an event; an id nobody has → 404 for everyone (ADR-016)
-    LIST_SHOWS("GET", "/api/v1/events/{random}/shows", null);
+    LIST_SHOWS("GET", "/api/v1/events/{random}/shows", null),
+    // P1-T6: seat map of a show; an id nobody has → 404 for everyone (ADR-017)
+    SEAT_MAP("GET", "/api/v1/shows/{random}/seats", null);
 
     final String method;
     final String path;
@@ -123,7 +125,8 @@ class RoleMatrixIntegrationTest extends PostgresIntegrationTest {
             row(Endpoint.SCHEDULE_SHOW, 401, 403, 404, 404),
             row(Endpoint.GET_EVENT, 404, 404, 404, 404),
             row(Endpoint.LIST_EVENTS, 200, 200, 200, 200),
-            row(Endpoint.LIST_SHOWS, 404, 404, 404, 404))
+            row(Endpoint.LIST_SHOWS, 404, 404, 404, 404),
+            row(Endpoint.SEAT_MAP, 404, 404, 404, 404))
         .flatMap(rows -> rows);
   }
 

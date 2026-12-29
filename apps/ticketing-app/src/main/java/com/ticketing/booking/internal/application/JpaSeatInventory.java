@@ -4,7 +4,9 @@ import com.ticketing.booking.SeatBlock;
 import com.ticketing.booking.SeatInventory;
 import com.ticketing.booking.internal.domain.RowLabels;
 import com.ticketing.booking.internal.domain.ShowSeat;
+import com.ticketing.booking.internal.domain.ShowSeatMap;
 import jakarta.persistence.EntityManager;
+import java.time.Clock;
 import java.util.List;
 import java.util.UUID;
 import org.springframework.stereotype.Service;
@@ -18,14 +20,18 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 class JpaSeatInventory implements SeatInventory {
   private final EntityManager entityManager;
+  private final Clock clock;
 
-  JpaSeatInventory(EntityManager entityManager) {
+  JpaSeatInventory(EntityManager entityManager, Clock clock) {
     this.entityManager = entityManager;
+    this.clock = clock;
   }
 
   @Override
   @Transactional(propagation = Propagation.MANDATORY)
   public int generateSeats(UUID showId, List<SeatBlock> blocks) {
+    // the seat map starts at version 0, in the same transaction as its seats (ADR-017 1)
+    entityManager.persist(ShowSeatMap.forNewShow(showId, clock.instant()));
     int created = 0;
     for (SeatBlock block : blocks) {
       for (int row = 0; row < block.rowCount(); row++) {
