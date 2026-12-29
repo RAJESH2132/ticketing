@@ -24,7 +24,7 @@
 
 <h1>Ticketing: data model and class diagrams</h1>
 <p class="muted">
-  Built state as of <b>P1-T5</b> (commit 1c362e7, migrations V1-V10). Updated after every
+  Built state as of <b>P1-T6</b> (commit 3b80f5f, migrations V1-V11). Updated after every
   part or phase that changes a table, an entity or a relationship (see the changelog at the end).
   The diagrams are text inside this file, drawn by Mermaid in the browser (needs internet once to
   load Mermaid; without it you see the diagram source, which is still readable).
@@ -69,7 +69,7 @@
 </table>
 
 <!-- ============================================================ -->
-<h2 id="er">2. Tables and relationships (built: V1-V10)</h2>
+<h2 id="er">2. Tables and relationships (built: V1-V11)</h2>
 <p class="muted">Source of truth: <code>apps/ticketing-app/src/main/resources/db/migration/V*.sql</code>.
    Grouped by module: identity (users and logins), catalog (venues, events). Dotted line = id reference, no foreign key.</p>
 
@@ -85,6 +85,7 @@ erDiagram
     venues ||--o{ shows : "hosts (V8)"
     shows ||--|{ show_pricing : "a price per tier (V8)"
     shows |o..o{ show_seats : "all seats, booking module (V9, id only, no FK)"
+    shows |o..o| show_seat_maps : "seat-map version, booking module (V11, id only, no FK)"
 
     users {
         uuid id PK "made in Java"
@@ -182,6 +183,12 @@ erDiagram
         timestamptz hold_expires_at "P1-T7"
         bigint version "optimistic lock, P1-T7"
     }
+    show_seat_maps {
+        uuid show_id PK "no FK: booking module"
+        bigint version "CHECK >= 0; +1 on every seat change; the ETag"
+        timestamptz created_at
+        timestamptz updated_at
+    }
 </pre>
 </div>
 
@@ -195,6 +202,7 @@ erDiagram
   <tr><td>shows.event_id → events.id, shows.venue_id → venues.id</td><td>FK</td><td>same module; <code>Show</code> holds the ids, not <code>@ManyToOne</code> (aggregates link by id, notes Q22)</td></tr>
   <tr><td>show_pricing.show_id → shows.id</td><td>FK + PK (show_id, price_tier)</td><td>value objects: <code>@ElementCollection</code>, no id, no repository (notes Q24)</td></tr>
   <tr><td>show_seats.show_id → shows.id</td><td>nothing in the database (id reference only)</td><td>booking module (SPEC 5.1); written by <code>SeatInventory</code> inside the show's transaction (ADR-009) → all or nothing</td></tr>
+  <tr><td>show_seat_maps.show_id → shows.id</td><td>PK only (id reference, no FK)</td><td>booking module; one row per show, inserted by <code>SeatInventory</code> with the seats (version 0); every seat change bumps it in the same transaction (ADR-017)</td></tr>
 </table>
 
 <h3>Catalog indexes and the EXPLAIN decisions (P1-T5 5c)</h3>
@@ -206,6 +214,15 @@ erDiagram
   <tr><td>GIN <code>events (search_vector)</code></td><td>V10</td><td>yes</td><td>full-text search; about even at 2,000 rows; ignored until VACUUM after a bulk load (GIN pending list)</td></tr>
   <tr><td><code>events (status, category)</code></td><td>V10</td><td>yes, watch</td><td>rare combination: 14 pages instead of 74; common one: no gain</td></tr>
   <tr><td><code>venues (city)</code></td><td>(not added)</td><td>no</td><td>1-page table; the planner ignored a trial index</td></tr>
+</table>
+
+<h3>Seat-map index and the EXPLAIN decision (P1-T6)</h3>
+<p class="muted">Measured with <code>scripts/seed/explain-seat-map.sql</code> on 200,000 seats (40 shows × 5,000;
+   seat-map-query card, notes Q8).</p>
+<table>
+  <tr><th>Index</th><th>Migration</th><th>Kept?</th><th>Evidence</th></tr>
+  <tr><td><code>ix_show_seats_map ON show_seats (show_id, section_name, row_label, seat_number) INCLUDE (id, status, price_minor)</code></td><td>V11</td><td>yes, watch</td><td>Index Only Scan: 103 pages, 11.4 ms vs 2,910 pages, 19.9 ms with only the unique index; 2,400 heap fetches right after 1,200 updates until VACUUM; bigger than the table (4,027 vs 2,858 pages) and written on every seat change: revisit after P1-T7</td></tr>
+  <tr><td><code>uq_show_seats_seat UNIQUE (show_id, section_name, row_label, seat_number)</code></td><td>V9</td><td>yes</td><td>correctness guard (no duplicate seat); same key columns as the covering index, so merging them is an option</td></tr>
 </table>
 
 <!-- ============================================================ -->
@@ -374,6 +391,13 @@ classDiagram
             -long version  @Version
             +available(showId, section, row, seat, price)$ ShowSeat
         }
+        class ShowSeatMap {
+            -UUID showId
+            -long version  not @Version, a change counter
+            -Instant createdAt
+            -Instant updatedAt
+            +forNewShow(showId, now)$ ShowSeatMap
+        }
         class SeatStatus {
             &lt;&lt;enumeration&gt;&gt;
             AVAILABLE
@@ -401,6 +425,7 @@ classDiagram
     ShowPrice ..> PriceTier
     ShowSeat ..> Show : showId (id only, other module)
     ShowSeat ..> SeatStatus
+    ShowSeatMap ..> Show : showId (id only, other module)
 </pre>
 </div>
 
@@ -694,10 +719,76 @@ classDiagram
 </pre>
 </div>
 
+<h3>Seat map across two modules (P1-T6)</h3>
+<p class="muted">Catalog owns the endpoint and the visibility rule; booking owns the seats and exposes a public read door,
+   <code>SeatMapReader</code>. The arrow goes one way, catalog → booking (no cycle). Statements: 3 for a 200, 2 for a 304,
+   asserted with <code>QueryCounter</code> for 5,000 seats (ADR-017; notes Q3, Q5).</p>
+<div class="card">
+<pre class="mermaid">
+classDiagram
+    direction TB
+
+    namespace catalog_seat_map {
+        class SeatMapController {
+            +GET /api/v1/shows/id/seats  ETag, If-None-Match → 304
+        }
+        class SeatMapQueryService {
+            &lt;&lt;Transactional readOnly&gt;&gt;
+            +get(showId, caller, clientHasVersion) SeatMapResult
+        }
+        class EventVisibility {
+            +canSee(event, caller)$ boolean
+        }
+        class EventRepository__ {
+            &lt;&lt;interface, Spring Data&gt;&gt;
+            +findByShowId(showId) show JOIN event
+        }
+        class SeatMapResult {
+            &lt;&lt;record&gt;&gt;
+            version
+            map, null when not modified
+        }
+    }
+    namespace booking_public {
+        class SeatMapReader {
+            &lt;&lt;interface, public&gt;&gt;
+            +currentVersion(showId) long
+            +read(showId) SeatMap
+        }
+        class SeatMap {
+            &lt;&lt;record, public&gt;&gt;
+            showId
+            sections, rows, seats
+        }
+    }
+    namespace booking_internal {
+        class JpaSeatMapReader {
+            JPQL projections only
+            +currentVersion  SELECT version
+            +read  ONE sorted seat query
+            group(rows)$  one pass
+        }
+        class SeatMapRow {
+            &lt;&lt;record&gt;&gt;
+            flat row before grouping
+        }
+    }
+
+    SeatMapController ..> SeatMapQueryService
+    SeatMapQueryService ..> EventRepository__ : 1. visibility
+    SeatMapQueryService ..> EventVisibility
+    SeatMapQueryService ..> SeatMapReader : 2. version, 3. seats unless 304
+    SeatMapQueryService ..> SeatMapResult
+    JpaSeatMapReader ..|> SeatMapReader
+    JpaSeatMapReader ..> SeatMapRow
+    JpaSeatMapReader ..> SeatMap
+</pre>
+</div>
+
 <!-- ============================================================ -->
 <h2 id="planned">5. Planned next (from SPEC 5.1, not built yet)</h2>
-<p class="muted">Dashed box = planned. All tables up to P1-T5 are built (section 2). P1-T6 (seat map) adds a covering index on
-   <code>show_seats</code>; P1-T7 adds bookings.</p>
+<p class="muted">Dashed box = planned. All tables up to P1-T6 are built (section 2). P1-T7 adds bookings; every seat change there must also bump
+   <code>show_seat_maps.version</code> in the same transaction.</p>
 
 <div class="card planned">
 <pre class="mermaid">
@@ -748,6 +839,11 @@ erDiagram
       <td>V10 <code>events.search_vector</code> (generated, GIN) moved from planned to built; new table of catalog
           indexes with the EXPLAIN decisions (venues(city) not added); new catalog read-side layer diagram
           (EventReadController → EventQueryService → native list query, JPQL projections, cursors).</td></tr>
+  <tr><td>2026-12-29</td><td>P1-T6 (3b80f5f)</td>
+      <td>V11 <code>show_seat_maps</code> (booking, id-only link to shows) and the covering index <code>ix_show_seats_map</code>
+          added to built; <code>ShowSeatMap</code> added to the class diagram; new seat-map index table with the EXPLAIN
+          decision; new cross-module diagram (SeatMapController → SeatMapQueryService → SeatMapReader); planned section
+          now P1-T7 only.</td></tr>
 </table>
 
 <script type="module">

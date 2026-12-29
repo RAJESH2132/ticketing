@@ -35,3 +35,4 @@ Decisions live in [`../adr/`](../adr/); learning questions in [`../notes/`](../n
 | [n-plus-one](n-plus-one.md) | P1-T5 | 1 + N queries, fixes, query-count assertions |
 | [keyset-pagination](keyset-pagination.md) | P1-T5 | Opaque cursors, limit + 1, stable under inserts |
 | [indexing-basics](indexing-basics.md) | P1-T5 | EXPLAIN before/after, selectivity, GIN pending list |
+| [seat-map-query](seat-map-query.md) | P1-T6 | One projection query, covering index, show-version ETag |

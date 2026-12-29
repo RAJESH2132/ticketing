@@ -558,5 +558,8 @@ Notes: `docs/notes/p1-t6-seat-map.md`. ADR-017.
       statement count 3 (200) / 2 (304) for a 5,000-seat show, status accuracy after a seat change.
 - [x] Build (verify green 2026-12-29: 407, 0 failures; notes Q5, Q6): V11 (`show_seat_maps` + back-fill + covering index), `SeatMapReader` + JPA impl,
       catalog `SeatMapQueryService`, `GET /api/v1/shows/{id}/seats`, SecurityConfig.
-- [ ] Break it + EXPLAIN drill with and without the covering index (Heap Fetches, VACUUM).
-- [ ] Card `seat-map-query`, quiz, README, diagram, PR.
+- [x] EXPLAIN drill (notes Q8): covering index kept, 103 vs 2,910 pages. Break it + with and without the covering index (Heap Fetches, VACUUM).
+- [x] Card `seat-map-query` (learner OK 2026-12-29). [x] Quiz (answered by Claude on request, notes Q9).
+- [x] README (status, feature row, API row, seat-map measured results, ADR list, next) and diagram
+      (V11 show_seat_maps + covering index, ShowSeatMap, seat-map index table, cross-module seat-map diagram, changelog).
+- [ ] PR.

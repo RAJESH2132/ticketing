@@ -305,3 +305,186 @@ Rerun with Docker up (Claude ran it, 2026-12-29): `./mvnw clean verify` → 407 
 code itself matched). `./mvnw spotless:apply` fixed them. Final `./mvnw clean verify`:
 **407 run, 0 failures, 0 errors, 3 skipped; Spotless 182 files clean; Checkstyle 0; BUILD SUCCESS.**
 Lesson: run `./mvnw spotless:apply` after typing, before verify.
+
+## Q7. "I could not understand this kind of complicated code" (the seat-map JPQL query) (2026-12-29)
+
+```java
+List<SeatMapRow> rows =
+    entityManager
+        .createQuery(
+            """
+            SELECT new com.ticketing.booking.internal.application.SeatMapRow(
+                s.id, s.sectionName, s.rowLabel, s.seatNumber, s.status, s.priceMinor)
+            FROM ShowSeat s
+            WHERE s.showId = :showId
+            ORDER BY s.sectionName, length(s.rowLabel), s.rowLabel, s.seatNumber
+            """,
+            SeatMapRow.class)
+        .setParameter("showId", showId)
+        .getResultList();
+```
+
+### 7.1 The same thing in plain SQL
+```sql
+SELECT id, section_name, row_label, seat_number, status, price_minor
+FROM show_seats
+WHERE show_id = '42...'
+ORDER BY section_name, length(row_label), row_label, seat_number;
+```
+"All seats of one show, sorted." Nothing more.
+
+### 7.2 The 3 twists
+| Twist | Plain SQL | Our code | Why |
+|---|---|---|---|
+| Class names, not table names (JPQL) | `show_seats`, `show_id` | `ShowSeat s`, `s.showId` | Hibernate translates entity/field names to table/column names. `s` = nickname for "each seat" |
+| Placeholder | `'42...'` | `:showId` + `.setParameter("showId", showId)` | value filled in safely; never glue values into SQL (SQL injection) |
+| `SELECT new X(...)` | `SELECT id, ...` | `SELECT new ...SeatMapRow(s.id, ...)` | Hibernate calls `new SeatMapRow(...)` per row → a typed list, not `Object[]` arrays (DTO projection) |
+
+The long `com.ticketing...SeatMapRow` is the class's full name: imports do not work inside a
+query string. `"""..."""` is a Java text block = a multi-line string.
+
+### 7.3 The chain, as a sentence
+"Entity manager, **create** this query returning `SeatMapRow`s, **set** showId, **give me** the list."
+| Call | Does |
+|---|---|
+| `entityManager` | Hibernate's handle to the database |
+| `.createQuery(jpql, SeatMapRow.class)` | prepare; results will be `SeatMapRow` |
+| `.setParameter("showId", showId)` | fill `:showId` |
+| `.getResultList()` | run it → `List<SeatMapRow>` |
+
+### 7.4 What comes back
+```
+[ SeatMapRow(a1.., "Balcony", "A", 1, AVAILABLE, 300000),
+  SeatMapRow(a2.., "Balcony", "A", 2, AVAILABLE, 300000),
+  SeatMapRow(b1.., "Stalls",  "A", 1, BOOKED,    150000), ... ]
+```
+Flat and sorted; `group(rows)` then folds it into sections → rows → seats.
+
+### 7.5 How to read any query like this
+1. Hide the `new ...(...)` part; read the rest as SQL.
+2. Translate class → table names in your head (`ShowSeat` → `show_seats`, `showId` → `show_id`).
+3. What is inside `new X(...)` = the columns; `X` = the box each row becomes.
+
+**Interview line:** "I use a JPQL constructor projection: one query selects only the columns the
+screen needs straight into a record, so 5,000 seats never become managed entities."
+
+## Q8. EXPLAIN drill results (learner ran `scripts/seed/explain-seat-map.sql`, 2026-12-29)
+
+Setup first: V11 had not run on the local database (app not started since). The learner started
+the jar once: `Successfully applied 1 migration ... now at version v11`, then the app stopped
+because the mock OIDC server (port 8082) was not running. Harmless: Flyway runs before that.
+(Spring fetches each OIDC provider's `/.well-known/openid-configuration` at startup, so a provider
+that is down can stop the app from starting.)
+
+Data: 40 seeded shows × 5,000 seats = **200,000 seats**. Table 2,858 pages; covering index
+**4,027 pages**; unique index 2,054 pages. (1 page = 8 KB.)
+
+### 8.1 Results
+| Run | Plan | Pages read (buffers) | Time |
+|---|---|---|---|
+| A. WITH covering index | **Index Only Scan**, Heap Fetches 0, then Incremental Sort | **103** | 11.4 ms |
+| B. WITHOUT it | Bitmap Index Scan on the unique index → **Bitmap Heap Scan** (2,857 table pages) → full Sort | **2,910** | 19.9 ms |
+| C1. right after changing 1,200 seats | Index Only Scan, **Heap Fetches 2,400** | 2,504 | 16.9 ms |
+| C2. after VACUUM | Index Only Scan, Heap Fetches 0 | 104 | 12.1 ms |
+| D. version lookup (304 path) | Seq Scan on a 40-row, 1-page table | 1 | 0.03 ms |
+
+### 8.2 What each one means
+- **A vs B: 28x fewer pages.** Without the covering index Postgres finds the 5,000 seats in the
+  unique index, then must open the table to read `status`, `price_minor` and `id`. This show's
+  seats are spread over 2,857 of the 2,858 table pages (inserted interleaved with the other 39
+  shows), so it reads almost the whole table. With the covering index everything is in 103 index
+  pages, already grouped by show and sorted.
+- **Where the time goes:** in A the scan itself takes ~1.5 ms; the other ~9 ms is the sort. The
+  index order is (section, row_label, seat); our ORDER BY needs `length(row_label)`, which the
+  index does not store, so Postgres re-sorts. **Incremental Sort** is the smart version: the rows
+  are already sorted by section ("Presorted Key: section_name"), so it sorts 3 small groups (one
+  per section) instead of all 5,000 at once.
+- **C1: Heap Fetches 2,400.** Index Only Scan can skip the table only for pages the *visibility
+  map* marks "all-visible" (every row on it is visible to everyone). The UPDATE wrote new row
+  versions, so those pages lost the mark and Postgres had to check the table for them. 2,400 =
+  1,200 old + 1,200 new index entries: `status` is in the index, so each update adds a new index
+  entry too (no "HOT" update). Pages read jumped from 103 to 2,504.
+- **C2: VACUUM** cleaned the old versions and set the marks again → 0 heap fetches, 104 pages. In
+  production **autovacuum** does this in the background; on a hot show (many bookings per second)
+  heap fetches will be > 0 between vacuums, so the covering index helps less exactly when it is
+  busiest. Tuning autovacuum for `show_seats` is a Phase 5 item.
+- **The UPDATE hit 1,200 seats, not 500 as the script first said:** `row_label < 'K'` compares
+  TEXT, so `AA..AN` count as "less than K" too: 10 + 14 rows × 50. The same trap the seat map
+  avoids with `length()`, caught by accident in our own drill script (comment fixed).
+- **D: Seq Scan is correct here.** The table has 40 rows on 1 page; reading that page is cheaper
+  than using the primary-key index. With thousands of shows the planner switches to the PK index.
+  0.03 ms either way.
+
+### 8.3 Decision (ADR-017 point 6): KEEP the covering index
+| For | Against (recorded trade-offs) |
+|---|---|
+| 28x fewer pages, about 2x faster for a 5,000-seat map | bigger than the table itself (4,027 vs 2,858 pages): it copies `id`, `status`, `price_minor` |
+| Seat maps are read far more often than seats change | every seat status change writes a new entry into this index (no HOT updates): more write work in P1-T7 |
+| | its key columns repeat the unique index; a later option is ONE unique index with `INCLUDE (id, status, price_minor)` to save ~2,000 pages. Revisit with P1-T7 write measurements |
+
+**Interview line:** "The seat-map query is served by a covering index: Index Only Scan, 103
+pages instead of 2,910. It only stays index-only while VACUUM keeps the visibility map current;
+right after 1,200 bookings it needed 2,400 heap fetches until vacuum ran."
+
+## Q9. Card and quiz (2026-12-29)
+
+Card `docs/playbook/seat-map-query.md` drafted by Claude from the real results; learner: "card OK".
+
+### Quiz (step 7), learner answers below
+1. A buyer's browser sends `If-None-Match: "7"` and the show's version is 7. Which SQL statements
+   run, and what does the server send back?
+2. Why is the seat-map version bumped in the **same transaction** as the seat change? What goes
+   wrong if it is done in a separate one?
+3. In the EXPLAIN drill, the plan with the covering index read 103 pages and the one without read
+   2,910. What did Postgres have to do in the second case that it skipped in the first?
+4. Right after 1,200 seats were booked, the Index Only Scan showed `Heap Fetches: 2400`. Why, and
+   what brought it back to 0?
+5. Why does the seat-map endpoint live in the catalog module, while the seat query lives in the
+   booking module? What would break if booking asked catalog "is this show visible?"
+
+### Quiz answers (the learner asked Claude to answer, 2026-12-29)
+
+**1. `If-None-Match: "7"` and the version is 7.**
+Two statements run: (1) show JOIN event, to check visibility; (2) `SELECT version FROM
+show_seat_maps WHERE show_id = ?` → 7. The client's ETag matches, so the server answers
+**304 Not Modified** with `ETag: "7"` and **no body**. The 5,000-seat query never runs; the
+browser reuses its saved copy.
+*Interview line:* "An unchanged seat map costs two tiny queries and an empty 304."
+
+**2. Same transaction for the version bump.**
+A transaction is all-or-nothing: seat change and `version + 1` commit together or neither does.
+In separate transactions a crash (or error) between the two can leave the seat BOOKED but the
+version unchanged. Every client holding the old ETag then keeps getting **304 for a stale map**,
+and buyers keep clicking a seat that is already taken, until some other change bumps the
+version. The reverse (version bumped, seat change rolled back) only costs one needless reload.
+*Interview line:* "The version is the map's promise 'nothing changed'; it must commit with the
+change or the promise is a lie."
+
+**3. 103 pages vs 2,910.**
+Without the covering index Postgres used the unique index only to **find** the 5,000 seats, then
+had to **open the table** to read `status`, `price_minor` and `id`, which are not in that index.
+This show's seats were spread over 2,857 of the 2,858 table pages, so it read almost the whole
+table (Bitmap Heap Scan), then sorted. With the covering index all needed columns are in the
+index itself (Index Only Scan), grouped by show, in 103 pages; the table is never touched.
+*Analogy:* the phone book that prints the address next to the name, versus looking up the
+address in a second book for every name.
+
+**4. `Heap Fetches: 2400` after 1,200 bookings.**
+An Index Only Scan can skip the table only for pages the **visibility map** marks
+"all-visible" (every row on the page is visible to every transaction). An UPDATE in Postgres
+writes a **new row version** and leaves the old one, so the changed pages lose that mark, and
+Postgres must visit the table to check which version each index entry may show. Because `status`
+is part of the index, each update also added a new index entry: 1,200 old + 1,200 new = 2,400
+fetches. **VACUUM** removed the dead old versions and set the all-visible marks again → 0 heap
+fetches, 104 pages. In production **autovacuum** does this in the background.
+
+**5. Endpoint in catalog, query in booking.**
+Each module owns its data: catalog owns events and shows and the rule "who may see a DRAFT";
+booking owns `show_seats` and `show_seat_maps`. Catalog already depends on booking
+(`SeatInventory` creates seats when a show is scheduled), so catalog calls booking's public
+`SeatMapReader` too: the arrow goes **one way, catalog → booking**. If booking asked catalog
+"is this show visible?", each module would depend on the other: a **cycle**. Cycles make the
+modules impossible to change, test or split apart independently (Phase 4 turns modules into
+services), and the Spring Modulith check planned for Phase 3 rejects them.
+*Interview line:* "Dependencies between modules go one way; the module that owns the rule owns
+the endpoint and calls the other module's public facade."
