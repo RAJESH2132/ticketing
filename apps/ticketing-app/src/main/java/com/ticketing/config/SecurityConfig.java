@@ -73,7 +73,8 @@ class SecurityConfig {
                 .requestMatchers(
                     HttpMethod.GET,
                     "/api/v1/events/*", // public event detail (ADR-013)
-                    "/api/v1/events/*/shows") // its shows (ADR-016)
+                    "/api/v1/events/*/shows", // its shows (ADR-016)
+                    "/api/v1/shows/*/seats") // seat map of a show (ADR-017)
                 .permitAll()
                 .requestMatchers(
                     "/actuator/health",

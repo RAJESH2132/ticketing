@@ -112,9 +112,7 @@ public class EventQueryService {
   private Event visibleEvent(UUID id, Caller caller) {
     return events
         .findById(id)
-        .filter(event ->
-            event.isPubliclyVisible()
-                || (caller != null && (caller.admin() || event.isOwnedBy(caller.userId()))))
+        .filter(event -> EventVisibility.canSee(event, caller))
         .orElseThrow(EventNotFoundException::new);
   }
 

@@ -532,7 +532,7 @@ Status:
 - [x] 5d quiz: 3 questions answered by Claude on request (notes Q13); 3 rows in review-queue.
 - [x] 5d README (feature row, Catalog API GET rows, read-side measured results), diagram (V10
       search_vector built, catalog index decisions, read-side layer diagram, changelog), playbook index.
-- [x] P1-T5 DONE (2026-12-28). Branch phase1/catalog-read, PR to main by the learner.
+- [x] P1-T5 DONE (2026-12-28). PR #9 squash-merged into main as 4c25c1d.
 
   **P1-T5 summary (5 lines)**
   1. Public reads: event detail (ETag/304), event list (full-text, filters, keyset cursor), shows of an event.
@@ -545,3 +545,18 @@ Status:
   **Next task proposed:** P1-T6 Seat map (GET /shows/{id}/seats, covering-index projection, ETag).
 - [x] 5d: cards lazy-vs-eager, n-plus-one, keyset-pagination, indexing-basics; quiz; README;
       diagram (V10 search_vector, read-side layers); PR.
+
+## P1-T6 Seat map (CURRENT, branch `phase1/seat-map`, started 2026-12-28)
+
+Notes: `docs/notes/p1-t6-seat-map.md`. ADR-017.
+
+- [x] EXPLAIN (one query + grouping in Java, projection, covering index, show-level version ETag,
+      row-label sort trap); check questions answered (notes Q1, Q2).
+- [x] Decisions: `show_seat_maps` version table owned by booking; controller in catalog, booking
+      read facade `SeatMapReader` (no module cycle); covering index decided by EXPLAIN (ADR-017).
+- [x] Tests first (red, right reasons; notes Q4): grouping and order (incl. AA after Z), 404 rules, ETag/304 skips the seat query,
+      statement count 3 (200) / 2 (304) for a 5,000-seat show, status accuracy after a seat change.
+- [x] Build (verify green 2026-12-29: 407, 0 failures; notes Q5, Q6): V11 (`show_seat_maps` + back-fill + covering index), `SeatMapReader` + JPA impl,
+      catalog `SeatMapQueryService`, `GET /api/v1/shows/{id}/seats`, SecurityConfig.
+- [ ] Break it + EXPLAIN drill with and without the covering index (Heap Fetches, VACUUM).
+- [ ] Card `seat-map-query`, quiz, README, diagram, PR.
